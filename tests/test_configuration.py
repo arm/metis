@@ -72,7 +72,7 @@ def test_load_metis_config_does_not_fall_back_from_invalid_explicit_path(
         load_metis_config(config_path)
 
 
-def test_packaged_execution_graph_omits_index_initialization(tmp_path, monkeypatch):
+def test_packaged_execution_graph_uses_navigation_triage(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     packaged = load_metis_config()
     execution = load_execution_config()
@@ -80,13 +80,11 @@ def test_packaged_execution_graph_omits_index_initialization(tmp_path, monkeypat
     initialize = execution["stages"]["initialize"]
     review = execution["stages"]["review"]
     triage = execution["stages"]["triage"]
-    assert "index" not in initialize["nodes"]
-    assert "index" not in initialize["outputs"]
-    assert initialize["outputs"]["codegraph"] == "codegraph.codegraph"
-    assert "codegraph" in initialize["nodes"]
+    assert set(initialize["nodes"]) == {"threat_model"}
+    assert initialize["outputs"] == {"threat_model": "threat_model.threat_model"}
     assert "outputs" not in review
-    assert review["inputs"]["codegraph"] == "initialize.codegraph"
-    assert "codegraph" not in review["nodes"]
+    assert "inputs" not in review
+    assert review["depends_on"] == ["initialize"]
     assert "inputs" not in review["nodes"]["simple_llm_review"]
     assert set(review["nodes"]) == {"simple_llm_review", "finding_dedup", "result"}
     assert review["nodes"]["simple_llm_review"]["capabilities"] == [
@@ -96,7 +94,7 @@ def test_packaged_execution_graph_omits_index_initialization(tmp_path, monkeypat
     assert "inputs" not in review["nodes"]["finding_dedup"]
     assert "inputs" not in review["nodes"]["result"]
     assert "outputs" not in triage
-    assert triage["inputs"]["codegraph"] == "initialize.codegraph"
+    assert triage["inputs"] == {"sarif": "review.sarif"}
     assert set(triage["nodes"]) == {"triage", "result"}
     assert "inputs" not in triage["nodes"]["triage"]
     assert "inputs" not in triage["nodes"]["result"]

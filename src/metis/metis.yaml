@@ -56,15 +56,12 @@ metis_engine:
       initialize:
         outputs:
           threat_model: threat_model.threat_model
-          codegraph: codegraph.codegraph
         nodes:
           threat_model:
             capabilities:
               - memory
-          codegraph: {}
       review:
-        inputs:
-          codegraph: initialize.codegraph
+        depends_on: [initialize]
         nodes:
           simple_llm_review:
             capabilities:
@@ -77,7 +74,6 @@ metis_engine:
       triage:
         inputs:
           sarif: review.sarif
-          codegraph: initialize.codegraph
         nodes:
           triage:
             capabilities:
@@ -86,6 +82,7 @@ metis_engine:
           result:
             formats:
               - sarif
+  # Annotations for custom graphs that select the codegraph node.
   codegraph:
     source_functions: []
     security_functions: []

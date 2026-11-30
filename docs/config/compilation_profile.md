@@ -1,6 +1,6 @@
 # Build-profiled C/C++ analysis
 
-By default, the Initialize `codegraph` node runs Tree-sitter on the checked-out
+When selected, the Initialize `codegraph` node runs Tree-sitter on the checked-out
 source. Add the optional `compilation_profile` node to limit C/C++ analysis to
 the files and conditional branches used by a compilation database.
 

@@ -1059,8 +1059,9 @@ def test_default_graph_runs_fixed_stages_and_passes_review_sarif(review_status):
         else ExecutionStatus.INCONCLUSIVE
     )
     assert result.status is snapshots[-1].status is expected_status
-    assert calls == ["codegraph", "review", "triage"]
+    assert calls == ["review", "triage"]
     assert tuple(result.outputs) == ("initialize", "review", "triage")
+    assert set(result.outputs["initialize"]) == {"threat_model"}
     assert result.outputs["triage"]["sarif"] == result.outputs["review"]["sarif"]
 
 

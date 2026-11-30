@@ -112,6 +112,18 @@ behavior, are attributed with source `policy`, and preserve
 Citation validation applies to the built-in workflow; external classifiers use
 their own response schemas.
 
+### Reuse a validated verdict
+
+Built-in triage reuses the navigation session's final JSON verdict when it passes
+the verdict schema and source-citation checks. If the provider supplies a stop
+reason, it must indicate normal completion. Reusing a verdict saves one model
+request. If navigation finishes without a usable verdict, triage makes the
+structured call with the collected evidence.
+
+If you used the earlier opt-in patch, delete the `reuse_validated_verdict` key
+under `metis_engine.execution.node_configuration.triage.triage` before upgrading.
+Built-in triage enables verdict reuse automatically.
+
 ## Analyzer support
 - Packaged CodeGraph support currently covers C and C++ through their shared
   Tree-sitter provider. Other files follow the same triage workflow without

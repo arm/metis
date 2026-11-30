@@ -295,8 +295,7 @@ Builds the vector index used by `ask`, `update`, and nodes that use the Index
 capability.
 
 ### `review_code`
-Runs the configured Review stage over the selected codebase scope. The default
-graph uses simple LLM review and deduplication, with CodeGraph context for Triage.
+Runs the configured Review stage over the selected codebase scope.
 Add `reachability` for CodeGraph-based review of supported C and C++ functions.
 
 ### `review_dir`
