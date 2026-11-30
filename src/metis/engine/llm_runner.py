@@ -33,6 +33,7 @@ from metis.engine.model_tool_runner import require_completed_model_response
 from metis.engine.model_tool_runner import require_max_tool_rounds
 from metis.engine.model_tool_runner import require_model_input_budget
 from metis.engine.prompt_request import JsonPromptRequest
+from metis.json_io import parse_json_object
 from metis.runlog.langchain import ensure_runlog_callback
 from metis.utils import parse_json_output
 
@@ -99,6 +100,23 @@ class JsonPromptRunner:
         self._retry_backoff_seconds = float(retry_backoff_seconds)
 
     def invoke(self, request: JsonPromptRequest):
+        return self._invoke(request, tool_response_model=None)
+
+    def invoke_reusing_tool_reply(self, request: JsonPromptRequest):
+        response_model = request.response_model
+        return self._invoke(
+            request,
+            tool_response_model=(
+                response_model
+                if isinstance(response_model, type)
+                and issubclass(response_model, BaseModel)
+                else None
+            ),
+        )
+
+    def _invoke(
+        self, request: JsonPromptRequest, *, tool_response_model: type[BaseModel] | None
+    ):
         _cancellation_checkpoint()
         with runlog.span(
             "prompt",
@@ -122,7 +140,7 @@ class JsonPromptRunner:
                 "max_tool_rounds": request.max_tool_rounds,
             },
         ) as prompt_span:
-            parsed = self._invoke_attempts(request)
+            parsed = self._invoke_attempts(request, tool_response_model)
             prompt_span.end(
                 status="ok" if parsed is not None else "inconclusive",
                 attributes={"parsed": parsed},
@@ -136,7 +154,9 @@ class JsonPromptRunner:
             min(self._retry_backoff_seconds * (2**exponent), 30.0) * jitter,
         )
 
-    def _invoke_attempts(self, request: JsonPromptRequest):
+    def _invoke_attempts(
+        self, request: JsonPromptRequest, tool_response_model: type[BaseModel] | None
+    ):
         last_failure = "unknown failure"
         confirmed_output_limit = False
         incomplete_response: ModelResponseIncompleteError | None = None
@@ -222,10 +242,24 @@ class JsonPromptRunner:
                             on_tool_result=request.on_tool_result,
                             on_tool_error=request.on_tool_error,
                             generate_final_response=request.response_model is None,
+                            final_answer_only=tool_response_model is not None,
                         )
                         _cancellation_checkpoint()
                         tools_complete = request.response_model is not None
-                    if request.response_model is not None or not active_tools:
+                        if tool_response_model is not None and response_text:
+                            try:
+                                payload = parse_json_object(response_text.encode())
+                                parsed = request.parse(
+                                    tool_response_model.model_validate(payload)
+                                )
+                            except CancelledError:
+                                raise
+                            except Exception:
+                                # The structured call can still use the inspected evidence.
+                                parsed = None
+                    if parsed is None and (
+                        request.response_model is not None or not active_tools
+                    ):
                         prompt = _json_chat_prompt(
                             request.system_prompt,
                             request.user_prompt,
@@ -238,7 +272,7 @@ class JsonPromptRunner:
                             token_counter,
                             request.max_input_tokens,
                         )
-                    if request.response_model is not None:
+                    if parsed is None and request.response_model is not None:
                         try:
                             structured_model = chat.with_structured_output(
                                 request.response_model,
@@ -281,7 +315,7 @@ class JsonPromptRunner:
                             attempt_failure = (
                                 f"structured validation failed: {parsing_error}"
                             )
-                    else:
+                    elif parsed is None:
                         if not active_tools:
                             _cancellation_checkpoint()
                             response = (prompt | chat).invoke(request.variables)

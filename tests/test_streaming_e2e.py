@@ -21,12 +21,7 @@ from test_openai_flows import triage_response
 
 @pytest.mark.parametrize("interactive", [False, True])
 def test_cli_review_and_triage_stream_sarif(openai_cli, monkeypatch, interactive):
-    root, source, config, run = openai_cli
-    graph = config["metis_engine"]["execution"]
-    graph["stages"].pop("initialize")
-    graph["stages"]["review"].pop("inputs")
-    graph["stages"]["review"]["nodes"]["simple_llm_review"] = {}
-    graph["stages"]["triage"]["inputs"] = {"sarif": "review.sarif"}
+    root, source, _config, run = openai_cli
     execute = ExecutionGraphService._execute_stages
 
     def inspect(service, *args, **kwargs):
@@ -55,17 +50,20 @@ def test_cli_review_and_triage_stream_sarif(openai_cli, monkeypatch, interactive
     monkeypatch.setattr(
         "metis.cli.entry.prompt", lambda *_args, **_kwargs: next(commands)
     )
+    reviews = review_response(source)
     run(
         [
-            ("ReviewResponseModel", review_response(source)),
+            (None, reviews),
+            ("ReviewResponseModel", reviews),
             ("DeduplicationDecision", {"groups": []}),
-            *triage_response(source, 1),
-            *triage_response(source, 2),
+            triage_response(source, 1),
+            triage_response(source, 2),
         ],
         arguments=("--quiet", "--interactive", "--triage")
         if interactive
         else ("--quiet",),
     )
+    assert not (root / ".metis/codegraph.sqlite3").exists()
     if interactive:
         assert not (root / "report.json").exists()
         findings = json.loads((root / "report.sarif").read_text())["runs"][0]["results"]

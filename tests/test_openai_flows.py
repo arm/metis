@@ -17,6 +17,7 @@ from langchain_openai import ChatOpenAI
 from metis.cli.entry import main
 from metis.configuration import load_metis_config
 from metis.sarif.triage import extract_findings
+from metis.sarif.writer import generate_sarif
 
 
 def _git(*arguments, cwd, env=None):
@@ -85,31 +86,39 @@ def openai_cli(tmp_path, monkeypatch):
             response = pending.pop(0)
             if isinstance(response, httpx.Response):
                 return response
-            name, arguments = response
-            if name:
-                assert name in {tool["name"] for tool in body["tools"]}
-                output = {
-                    "type": "function_call",
-                    "id": "fc_offline",
-                    "call_id": "call_offline",
-                    "name": name,
-                    "arguments": json.dumps(arguments),
-                    "status": "completed",
-                }
+            if isinstance(response, list):
+                outputs = response
             else:
-                output = {
-                    "type": "message",
-                    "id": "msg_offline",
-                    "role": "assistant",
-                    "content": [
-                        {
-                            "type": "output_text",
-                            "text": json.dumps(arguments),
-                            "annotations": [],
-                        }
-                    ],
-                    "status": "completed",
-                }
+                name, arguments = response
+                if name:
+                    assert name in {tool["name"] for tool in body["tools"]}
+                    output = {
+                        "type": "function_call",
+                        "id": "fc_offline",
+                        "call_id": "call_offline",
+                        "name": name,
+                        "arguments": json.dumps(arguments),
+                        "status": "completed",
+                    }
+                else:
+                    output = {
+                        "type": "message",
+                        "id": "msg_offline",
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": (
+                                    arguments
+                                    if isinstance(arguments, str)
+                                    else json.dumps(arguments)
+                                ),
+                                "annotations": [],
+                            }
+                        ],
+                        "status": "completed",
+                    }
+                outputs = [output]
             return httpx.Response(
                 200,
                 json={
@@ -121,7 +130,7 @@ def openai_cli(tmp_path, monkeypatch):
                     "error": None,
                     "incomplete_details": None,
                     "parallel_tool_calls": False,
-                    "output": [output],
+                    "output": outputs,
                 },
             )
 
@@ -226,7 +235,7 @@ def triage_response(source, line):
         ],
         "unresolved_hops": [],
     }
-    return [(None, decision), ("TriageDecisionModel", decision)]
+    return None, decision
 
 
 def memory_rows(root):
@@ -316,6 +325,12 @@ def test_combined_cli_refreshes_and_reuses_repository_context(
     root, source, config, run = openai_cli
     config["llm_provider"]["model"] = model
     config["query"].update(query)
+    graph = config["metis_engine"]["execution"]["stages"]
+    graph["initialize"]["nodes"]["codegraph"] = {}
+    graph["initialize"]["outputs"]["codegraph"] = "codegraph.codegraph"
+    graph["review"].pop("depends_on")
+    graph["review"]["inputs"] = {"codegraph": "initialize.codegraph"}
+    graph["triage"]["inputs"]["codegraph"] = "initialize.codegraph"
     threat = config["metis_engine"]["threat_model"]
     threat["source_patterns"] = ["SECURITY.md"]
     assert threat["history"]["enabled"] is False
@@ -360,8 +375,8 @@ def test_combined_cli_refreshes_and_reuses_repository_context(
         (None, reviews),
         ("ReviewResponseModel", reviews),
         ("DeduplicationDecision", {"groups": []}),
-        *triage_response(source, 1),
-        *triage_response(source, 2),
+        triage_response(source, 1),
+        triage_response(source, 2),
     ]
     requests = run([*setup, *decisions])
     expected_claim = claim["statement"] if document_present else None
@@ -453,7 +468,7 @@ def test_combined_cli_refreshes_and_reuses_repository_context(
                 for message in request["input"]
                 if message["role"] == "user"
             )
-            for request in (requests[0], requests[-3], requests[-1])
+            for request in (requests[0], requests[-2], requests[-1])
         ]
         if expected_claim is not None:
             for prompt in prompts:
@@ -480,7 +495,7 @@ def test_streaming_review_preserves_yaml_tool_rounds_across_runs(
     graph = config["metis_engine"]["execution"]
     graph["stages"].pop("initialize")
     graph["stages"].pop("triage")
-    graph["stages"]["review"].pop("inputs")
+    graph["stages"]["review"].pop("depends_on")
     monkeypatch.setattr(
         "metis.engine.nodes.simple_llm_review.graph._MAX_CHECKPOINT_TOOL_OBSERVATIONS",
         1,
@@ -515,7 +530,7 @@ def test_review_only_then_external_triage_reuses_completed_report(openai_cli):
     triage = graph["stages"].pop("triage")
     graph["stages"].pop("initialize")
     review = graph["stages"]["review"]
-    review.pop("inputs")
+    review.pop("depends_on")
     review["nodes"]["simple_llm_review"] = {}
     run(
         [
@@ -532,7 +547,7 @@ def test_review_only_then_external_triage_reuses_completed_report(openai_cli):
         result["properties"] = {"severity": severity, "externalFinding": "preserved"}
     triage["inputs"] = {"sarif": "$inputs.sarif"}
     graph.update(inputs={"sarif": original}, stages={"triage": triage})
-    requests = run([*triage_response(source, 1), *triage_response(source, 2)])
+    requests = run([triage_response(source, 1), triage_response(source, 2)])
     assert all(
         "[CODEGRAPH_CONTEXT]" not in json.dumps(request["input"])
         for request in requests
@@ -574,6 +589,86 @@ def test_review_only_then_external_triage_reuses_completed_report(openai_cli):
 
 
 @pytest.mark.parametrize(
+    "scenario",
+    [
+        "initial_window",
+        "phased_navigation",
+        "unobserved_citation",
+        "duplicate_status",
+        "commentary_only",
+    ],
+)
+def test_cli_triage_reuses_final_verdict_or_falls_back(openai_cli, scenario):
+    root, source, config, run = openai_cli
+    far_line = 21
+    source.write_text(source.read_text() + "\n" * 18 + "int inspected_value = 0;\n")
+    finding = {"issue": "Reported issue", "start_line": 1}
+    sarif = generate_sarif(
+        {"reviews": [{"file": source.name, "reviews": [finding]}]}, read_source=False
+    )
+    engine = config["metis_engine"]
+    execution = engine["execution"]
+    triage = execution["stages"]["triage"]
+    triage["inputs"] = {"sarif": "$inputs.sarif"}
+    triage["nodes"]["triage"]["capabilities"] = ["navigation"]
+    execution.update(inputs={"sarif": sarif}, stages={"triage": triage})
+
+    navigate = scenario in {"phased_navigation", "duplicate_status"}
+    expected_line = far_line if navigate else 1
+    draft_line = far_line if scenario == "unobserved_citation" else expected_line
+    _, draft = triage_response(source, draft_line)
+    draft["reason"] = "Validated navigation reply."
+    _, fallback = triage_response(source, expected_line)
+    responses = []
+    if navigate:
+        responses.append(
+            ("sed", {"path": source.name, "start_line": far_line, "end_line": far_line})
+        )
+    if scenario == "duplicate_status":
+        responses.append((None, json.dumps(draft)[:-1] + ', "status":"invalid"}'))
+    elif scenario in {"commentary_only", "phased_navigation"}:
+        draft_json = json.dumps(draft)
+        if scenario == "commentary_only":
+            messages = [("commentary", [json.dumps({**draft, "status": "invalid"})])]
+        else:
+            split = draft_json.index(draft["reason"]) + 3
+            messages = [
+                ("commentary", ["Checking the finding."]),
+                ("final_answer", [draft_json[:split], draft_json[split:]]),
+            ]
+        responses.append(
+            [
+                {
+                    "type": "message",
+                    "id": f"msg_{phase}",
+                    "role": "assistant",
+                    "phase": phase,
+                    "content": [
+                        {"type": "output_text", "text": text, "annotations": []}
+                        for text in texts
+                    ],
+                    "status": "completed",
+                }
+                for phase, texts in messages
+            ]
+        )
+    else:
+        responses.append((None, draft))
+
+    reused = scenario in {"initial_window", "phased_navigation"}
+    if not reused:
+        responses.append(("TriageDecisionModel", fallback))
+
+    run(responses)
+    report = json.loads((root / "report.sarif").read_text())
+    result = report["runs"][0]["results"][0]["properties"]
+    assert result["metisTriageDecisionSource"] == "model"
+    assert result["metisTriageStatus"] == "valid"
+    assert result["metisTriageReason"] == (draft if reused else fallback)["reason"]
+    assert result["metisTriageEvidence"] == [f"{source.name}:{expected_line}"]
+
+
+@pytest.mark.parametrize(
     "failure", ["review", "dedup", "authentication", "triage", "distillation"]
 )
 def test_cli_failures_preserve_outputs_and_recover_from_partial_report(
@@ -584,7 +679,7 @@ def test_cli_failures_preserve_outputs_and_recover_from_partial_report(
     initialize = graph["stages"].pop("initialize")
     triage = graph["stages"].pop("triage")
     review = graph["stages"]["review"]
-    review.pop("inputs")
+    review.pop("depends_on")
     review["nodes"]["simple_llm_review"] = {}
     valid = [
         ("ReviewResponseModel", review_response(source)),
@@ -606,7 +701,7 @@ def test_cli_failures_preserve_outputs_and_recover_from_partial_report(
         previous[path] = path.read_bytes()
     if failure == "distillation":
         graph["stages"]["initialize"] = initialize
-        review["inputs"] = {"codegraph": "initialize.codegraph"}
+        review["depends_on"] = ["initialize"]
         config["metis_engine"]["threat_model"]["source_patterns"] = ["SECURITY.md"]
         claim = {
             "claim_type": "asset",
@@ -643,7 +738,7 @@ def test_cli_failures_preserve_outputs_and_recover_from_partial_report(
         original = json.loads((root / "report.sarif").read_text())
         triage["inputs"] = {"sarif": "$inputs.sarif"}
         graph.update(inputs={"sarif": original}, stages={"triage": triage})
-        run([*triage_response(source, 1), unauthorized], exit_code=1)
+        run([triage_response(source, 1), unauthorized], exit_code=1)
         partial = json.loads((root / "report.sarif").read_text())
         assert (root / "report.checkpoint.sarif").read_bytes() == previous[
             root / "report.checkpoint.sarif"
@@ -656,7 +751,7 @@ def test_cli_failures_preserve_outputs_and_recover_from_partial_report(
         assert failed["properties"]["metisTriageDecisionSource"] == "execution_failure"
         assert len(extract_findings(partial)) == 1
         graph["inputs"]["sarif"] = partial
-        run(triage_response(source, 2))
+        run([triage_response(source, 2)])
         recovered = json.loads((root / "report.sarif").read_text())
         assert recovered["runs"][0]["results"][0] == completed
         assert not extract_findings(recovered)

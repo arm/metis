@@ -18,6 +18,7 @@ from metis.engine.concurrency import _cancellation_checkpoint
 from metis.utils import safe_int
 
 logger = logging.getLogger("metis")
+_STOP_REASON_KEYS = ("finish_reason", "stop_reason", "stopReason")
 
 
 class ModelToolConfigurationError(ValueError):
@@ -77,7 +78,7 @@ def require_completed_model_response(
             )
         if metadata.get("refusal") or any(
             str(metadata.get(key, "")).strip().lower() == "content_filter"
-            for key in ("finish_reason", "stop_reason", "stopReason")
+            for key in _STOP_REASON_KEYS
         ):
             raise ModelResponseIncompleteError(
                 "model response was refused or filtered", tool_evidence=tool_evidence
@@ -104,7 +105,7 @@ def _response_reached_output_limit(response: object) -> bool:
             == "max_output_tokens"
         ):
             return True
-        for key in ("finish_reason", "stop_reason", "stopReason"):
+        for key in _STOP_REASON_KEYS:
             value = metadata.get(key)
             if isinstance(value, str) and value.strip().lower() in {
                 "length",
@@ -188,6 +189,7 @@ def invoke_model_with_tools(
     on_tool_result: Callable[[str, dict[str, Any], str], None] | None = None,
     on_tool_error: Callable[[], None] | None = None,
     generate_final_response: bool = True,
+    final_answer_only: bool = False,
 ) -> tuple[str, tuple[str, ...]]:
     _cancellation_checkpoint()
     with runlog.span(
@@ -232,7 +234,9 @@ def invoke_model_with_tools(
                 _observe_tool_results(observations, on_tool_result)
                 raise
             if not tool_calls:
-                content = _message_content_text(last_response)
+                content = _message_content_text(
+                    last_response, final_answer_only=final_answer_only
+                )
                 loop_span.end(attributes={"response": content, "rounds": round_index})
                 _cancellation_checkpoint()
                 _observe_tool_results(observations, on_tool_result)
@@ -344,7 +348,9 @@ def invoke_model_with_tools(
         except ModelResponseIncompleteError:
             _observe_tool_results(observations, on_tool_result)
             raise
-        content = _message_content_text(last_response)
+        content = _message_content_text(
+            last_response, final_answer_only=final_answer_only
+        )
         loop_span.end(attributes={"response": content, "rounds": max_tool_rounds + 1})
         _cancellation_checkpoint()
         _observe_tool_results(observations, on_tool_result)
@@ -447,16 +453,35 @@ def _debug_tool_args(args: Any) -> Any:
     return clipped
 
 
-def _message_content_text(message: Any) -> str:
-    content = getattr(message, "content", message)
+def _message_content_text(
+    message: BaseMessage, *, final_answer_only: bool = False
+) -> str:
+    if final_answer_only:
+        stop_reasons = (
+            metadata[key]
+            for metadata in (message.response_metadata, message.additional_kwargs)
+            for key in _STOP_REASON_KEYS
+            if metadata.get(key) is not None
+        )
+        if any(
+            str(reason).strip().lower() not in {"stop", "end_turn", "stop_sequence"}
+            for reason in stop_reasons
+        ):
+            return ""
+    content = message.content
     if isinstance(content, str):
         return content
-    if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, dict) and item.get("text") is not None:
-                parts.append(str(item["text"]))
-        return "\n".join(parts)
-    return str(content or "")
+    if final_answer_only:
+        content = [
+            item
+            for item in content
+            if isinstance(item, str) or item.get("phase") in (None, "final_answer")
+        ]
+        return message.model_copy(update={"content": content}).text
+    parts = []
+    for item in content:
+        if isinstance(item, str):
+            parts.append(item)
+        elif isinstance(item, dict) and item.get("text") is not None:
+            parts.append(str(item["text"]))
+    return "\n".join(parts)

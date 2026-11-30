@@ -49,15 +49,12 @@ metis_engine:
       initialize:
         outputs:
           threat_model: threat_model.threat_model
-          codegraph: codegraph.codegraph
         nodes:
           threat_model:
             capabilities:
               - memory
-          codegraph: {}
       review:
-        inputs:
-          codegraph: initialize.codegraph
+        depends_on: [initialize]
         nodes:
           simple_llm_review:
             capabilities:
@@ -70,7 +67,6 @@ metis_engine:
       triage:
         inputs:
           sarif: review.sarif
-          codegraph: initialize.codegraph
         nodes:
           triage:
             capabilities:
@@ -79,7 +75,7 @@ metis_engine:
           result:
             formats:
               - sarif
-
+  # Annotations for custom graphs that select the codegraph node.
   codegraph:
     source_functions: []
     security_functions: []
@@ -89,12 +85,16 @@ metis_engine:
     domain_hints: []
 ```
 
-Execution topology describes what runs and how values flow. Deterministic graph
-annotations live under `metis_engine.codegraph`; reachability tuning lives under
+The packaged graph initializes threat-model memory before Review and omits
+CodeGraph construction. Triage [reuses validated navigation verdicts](triage-flow.md#reuse-a-validated-verdict).
+If you add CodeGraph, its annotations live under
+`metis_engine.codegraph` and reachability tuning lives under
 `metis_engine.reachability`. Model and reasoning settings default to the shared
 provider and query configuration. A node may override the model within that
-provider with its `model` field. Simple LLM review is the default; add Reachability
-to `review.nodes` to enable it. Reachability first covers selected function source
+provider with its `model` field. Simple LLM review is the default. To enable
+Reachability, add `codegraph` to Initialize, bind its output to Review, and add
+`reachability` to `review.nodes`. The
+[CodeGraph example](#external-analysis-with-a-bundled-implementation) shows those bindings. Reachability first covers selected function source
 with the language plugin's normal security-review prompt, batching
 nearby functions from the same file in source order. The prompt includes
 deterministic CodeGraph evidence and syntax-derived direct-callee return
@@ -152,13 +152,11 @@ metis_engine:
       initialize:
         outputs:
           threat_model: threat_model.threat_model
-          codegraph: codegraph.codegraph
           index: index.index
         nodes:
           threat_model:
             capabilities:
               - memory
-          codegraph: {}
           index:
             capabilities:
               - index
@@ -389,6 +387,9 @@ metis_engine:
 
 ### Triage
 
+The built-in node can reuse final navigation verdicts. See
+[Reuse a validated verdict](triage-flow.md#reuse-a-validated-verdict).
+
 `metis_engine.triage.include_triaged` controls whether findings already
 annotated by Metis are processed again. It defaults to `false` when omitted and
 is therefore absent from the packaged YAML. It is Triage configuration, not an
@@ -403,9 +404,9 @@ materializes a graph itself.
 Normal review-to-triage execution does not deduplicate twice: `triage` receives
 SARIF generated from the `FinalReviewRun` already produced by `finding_dedup`.
 
-The bindings `sarif: review.sarif` and `codegraph: initialize.codegraph`
-transfer those values and make both earlier stages data dependencies. Do not
-repeat those relationships in `depends_on`.
+The `sarif: review.sarif` binding makes Review a data dependency for Triage.
+A custom graph can also bind `codegraph: initialize.codegraph` when Initialize
+publishes that output.
 
 Triage has its own `result` node because its SARIF represents a later state.
 

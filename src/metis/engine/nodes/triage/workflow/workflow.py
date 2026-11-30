@@ -93,7 +93,7 @@ class TriageWorkflow:
         label: str,
         source_evidence: SourceEvidence | None = None,
     ):
-        return self._prompt_runner.invoke(
+        return self._prompt_runner.invoke_reusing_tool_reply(
             JsonPromptRequest(
                 model=self.llama_query_model,
                 system_prompt=_triage_json_system_prompt(system_prompt),
