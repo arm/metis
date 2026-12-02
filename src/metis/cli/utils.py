@@ -209,7 +209,23 @@ def _print_operation_breakdown(summary, quiet=False):
         )
 
 
-def print_usage_summary(command_label, current_summary, total_summary, quiet=False):
+def _format_requests_and_time(summary, elapsed_seconds):
+    requests = int(summary.get("requests") or 0) if isinstance(summary, dict) else 0
+    parts = []
+    if requests > 0:
+        parts.append(f"requests: {requests:,}")
+    if elapsed_seconds is not None and elapsed_seconds >= 0:
+        parts.append(f"elapsed: {elapsed_seconds:.1f}s")
+    return " · ".join(parts)
+
+
+def print_usage_summary(
+    command_label,
+    current_summary,
+    total_summary,
+    quiet=False,
+    elapsed_seconds=None,
+):
     print_console(
         f"[bold cyan]Token usage ({escape(str(command_label))})[/bold cyan]",
         quiet=quiet,
@@ -218,6 +234,9 @@ def print_usage_summary(command_label, current_summary, total_summary, quiet=Fal
         f"Current {_format_usage_triplet(current_summary)}",
         quiet=quiet,
     )
+    stats = _format_requests_and_time(current_summary, elapsed_seconds)
+    if stats:
+        print_console(f"Stats ({stats})", quiet=quiet)
     _print_operation_breakdown(current_summary, quiet=quiet)
 
 

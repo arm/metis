@@ -297,6 +297,7 @@ def _execute_command(engine, cmd, cmd_args, args):
         record["summary"],
         record["cumulative"],
         quiet=args.quiet,
+        elapsed_seconds=record.get("elapsed_seconds"),
     )
 
 

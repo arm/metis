@@ -168,6 +168,10 @@ def test_interactive_command_prints_usage_and_persists_run(monkeypatch, tmp_path
     payload = json.loads(usage_files[-1].read_text(encoding="utf-8"))
     assert payload["totals"]["total_tokens"] == 14
     assert payload["commands"][0]["command_name"] == "ask"
+    assert payload["totals"]["requests"] >= 1
+    assert payload["commands"][0]["summary"]["requests"] >= 1
+    assert payload["commands"][0]["elapsed_seconds"] >= 0
+    assert any(line.startswith("Stats (requests: ") for line in captured)
 
 
 def test_interactive_help_does_not_persist_usage(monkeypatch, tmp_path):
@@ -256,3 +260,22 @@ def test_review_code_with_triage_prints_operation_breakdown(monkeypatch, tmp_pat
     assert any("review_code (input: 12" in line for line in captured)
     assert any("triage (input: 5" in line for line in captured)
     assert any("Session token usage" in line for line in captured)
+
+
+def test_collector_counts_requests_per_scope_and_operation():
+    from metis.usage.collector import UsageCollector
+
+    collector = UsageCollector()
+    for _ in range(3):
+        collector.record(
+            scope_id="s",
+            operation="review",
+            model="m",
+            input_tokens=1,
+            output_tokens=1,
+        )
+    snap = collector.snapshot_scope("s")
+    assert snap["requests"] == 3
+    assert snap["by_model"]["m"]["requests"] == 3
+    assert snap["by_operation"]["review"]["requests"] == 3
+    assert collector.snapshot()["requests"] == 3

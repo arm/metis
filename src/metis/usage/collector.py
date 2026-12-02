@@ -5,7 +5,7 @@ from threading import Lock
 from typing import Any
 
 
-_TOKEN_KEYS = ("input_tokens", "output_tokens", "total_tokens")
+_TOKEN_KEYS = ("input_tokens", "output_tokens", "total_tokens", "requests")
 
 
 def _empty_bucket() -> dict[str, int]:
@@ -31,6 +31,7 @@ def _increment(summary: dict[str, Any], event: dict[str, Any]) -> None:
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "total_tokens": total_tokens,
+        "requests": 1,
     }
 
     for bucket in (
