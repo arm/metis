@@ -17,6 +17,7 @@ from langchain_openai import ChatOpenAI
 from metis.engine.llm_runner import JsonPromptRequest
 from metis.engine.llm_runner import JsonPromptRunner
 
+from metis.providers.embedding_adapter import EmbeddingTemplates
 from metis.providers.embedding_adapter import LangChainEmbeddingAdapter
 from metis.providers.llamacpp import LlamaCppEmbeddingProvider
 from metis.providers.llamacpp import LlamaCppProvider
@@ -382,6 +383,38 @@ def test_single_text_embeddings_use_document_mode() -> None:
     assert asyncio.run(adapter.aget_text_embedding("text")) == [2.0]
     client.embed_documents.assert_called_once_with(["text"])
     client.aembed_documents.assert_awaited_once_with(["text"])
+
+
+def test_embedding_provider_applies_role_specific_templates() -> None:
+    code_templates = {
+        "query": "task: code retrieval | query: {text}",
+        "document": "title: none | text: {text}",
+    }
+    provider = OpenAICompatibleEmbeddingProvider(
+        _embedding_config(
+            code_embedding_templates=code_templates,
+            docs_embedding_templates={
+                "query": "task: question answering | query: {text}"
+            },
+        )
+    )
+
+    assert provider.get_embed_model_code().templates == EmbeddingTemplates(
+        **code_templates
+    )
+    assert provider.get_embed_model_docs().templates == EmbeddingTemplates(
+        query="task: question answering | query: {text}"
+    )
+
+
+def test_embedding_provider_rejects_invalid_templates() -> None:
+    with pytest.raises(
+        ValueError,
+        match=r"^docs_embedding_templates\.document must contain the \{text\}",
+    ):
+        OpenAICompatibleEmbeddingProvider(
+            _embedding_config(docs_embedding_templates={"document": "passage:"})
+        )
 
 
 @pytest.mark.parametrize("provider_name", ["openai", "vllm"])

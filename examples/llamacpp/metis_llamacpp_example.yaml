@@ -50,6 +50,13 @@ embedding_provider:
   base_url: "http://localhost:8080/v1"
   code_embedding_model: "nomic-embed-text-v1.5"
   docs_embedding_model: "nomic-embed-text-v1.5"
+  # nomic-embed-text expects task prefixes on every input.
+  code_embedding_templates:
+    query: "search_query: {text}"
+    document: "search_document: {text}"
+  docs_embedding_templates:
+    query: "search_query: {text}"
+    document: "search_document: {text}"
 
 query:
   similarity_top_k: 5

@@ -50,6 +50,8 @@ class MyEmbeddingProvider(OpenAICompatibleEmbeddingProvider):
             "docs_embedding_model",
             "code_extra_kwargs",
             "docs_extra_kwargs",
+            "code_embedding_templates",
+            "docs_embedding_templates",
         ),
     )
 ```
@@ -71,7 +73,11 @@ For non-OpenAI APIs, implement the relevant interface directly:
 | `EmbeddingProvider` | `get_embed_model_code()` / `get_embed_model_docs()` | Return LlamaIndex-compatible embeddings. |
 
 Wrap LangChain `Embeddings` clients with `LangChainEmbeddingAdapter` so they
-match the LlamaIndex `BaseEmbedding` API used by the vector store.
+match the LlamaIndex `BaseEmbedding` API used by the vector store. To support
+[query and document templates](embedding-provider.md#query-and-document-templates),
+add `code_embedding_templates` and `docs_embedding_templates` to `copy_keys`,
+parse each with `EmbeddingTemplates.from_config` when the provider is created,
+and pass the result to the adapter's `templates` argument.
 
 Examples: `azure_openai.py`, `bedrock.py`, `gemini.py`, `bedrock_mantle.py`.
 

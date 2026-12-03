@@ -39,6 +39,45 @@ Index operations require `code_embedding_model`, `docs_embedding_model`, and
 the provider-specific connection settings. Review and triage nodes that do not
 use the Index capability do not require an embedding model.
 
+## Query and document templates
+
+Some embedding models expect an instruction in the input text that says whether
+it is a search query or an indexed document. Configure that format for each
+index with `code_embedding_templates` and `docs_embedding_templates`. Every
+built-in embedding provider accepts both keys. Each takes an optional `query`
+template, applied to retrieval queries such as `index_search`, and an optional
+`document` template, applied to indexed chunks during index builds and updates.
+
+```yaml
+embedding_provider:
+  name: "openai"
+  code_embedding_model: "gemini-embedding-2"
+  docs_embedding_model: "gemini-embedding-2"
+  code_embedding_templates:
+    query: "task: code retrieval | query: {text}"
+    document: "title: none | text: {text}"
+  docs_embedding_templates:
+    query: "task: question answering | query: {text}"
+    document: "title: none | text: {text}"
+```
+
+A template must contain `{text}` exactly once. Metis replaces only that
+placeholder and leaves other braces unchanged. Without a template, text is sent
+unchanged, which suits models that take no instructions, such as
+`text-embedding-3-large`. Use the format from the model's documentation; for
+example, `nomic-embed-text` expects `search_query: {text}` and
+`search_document: {text}`.
+
+The document template wraps the text LlamaIndex embeds for a chunk, including
+its metadata header such as `file_path`; Metis supplies no separate title. When
+a client splits an input longer than its context length, only the first piece
+carries the template. Usage estimates count the text before templates apply.
+
+Stored vectors keep the document format they were built with, and Metis does
+not record it. Rebuild the index after adding, changing, or removing a
+`document` template; an index built with another format still answers queries,
+but less accurately.
+
 Keep live credentials out of committed config. For local smoke tests, put
 provider YAMLs and any `.env` file under ignored local paths such as
 `local-tests/` and `.env`.

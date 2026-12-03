@@ -36,10 +36,17 @@ embedding_provider:
   base_url: "http://localhost:11434/v1"
   code_embedding_model: "nomic-embed-text:v1.5"
   docs_embedding_model: "nomic-embed-text:v1.5"
+  code_embedding_templates:
+    query: "search_query: {text}"
+    document: "search_document: {text}"
+  docs_embedding_templates:
+    query: "search_query: {text}"
+    document: "search_document: {text}"
 ```
 
 - `base_url` can point to a remote host.
 - Use the embedded model ids exposed by `ollama list` or `ollama show <model>`. The OpenAI-compatible `embeddings.create` call works with models such as `nomic-embed-text:v1.5`.
+- `nomic-embed-text` expects the `search_query:` and `search_document:` task prefixes; the templates add them. Other models need their own format or none; see [query and document templates](embedding-provider.md#query-and-document-templates).
 - `metis_engine.max_token_length` should not exceed the model’s context window. Adjust it (and optionally `query.max_tokens`) to match the model you are using.
 
 ## Metis usage

@@ -46,10 +46,17 @@ embedding_provider:
   base_url: "http://localhost:8080/v1"
   code_embedding_model: "nomic-embed-text-v1.5"
   docs_embedding_model: "nomic-embed-text-v1.5"
+  code_embedding_templates:
+    query: "search_query: {text}"
+    document: "search_document: {text}"
+  docs_embedding_templates:
+    query: "search_query: {text}"
+    document: "search_document: {text}"
 ```
 
 - `base_url` defaults to `http://localhost:8080/v1` if not configured.
 - `name` must be `"llamacpp"` (case-insensitive).
+- `nomic-embed-text` expects the `search_query:` and `search_document:` task prefixes; the templates add them. Other models need their own format or none; see [query and document templates](embedding-provider.md#query-and-document-templates).
 - `model` is required under `llm_provider`. `code_embedding_model` / `docs_embedding_model` are
   required under `embedding_provider` only when the Index capability cannot
   reuse embedding models supplied by the vector backend.
