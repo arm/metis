@@ -12,6 +12,8 @@ from metis.providers.azure_openai import AzureOpenAIChatConfig
 from metis.providers.azure_openai import AzureOpenAIEmbeddingConfig
 from metis.providers.azure_openai import AzureOpenAIEmbeddingProvider
 from metis.providers.azure_openai import AzureOpenAIProvider
+from metis.providers.config import build_provider_config
+from metis.providers.embedding_adapter import EmbeddingTemplates
 
 
 def _chat_config(**overrides: object) -> AzureOpenAIChatConfig:
@@ -83,6 +85,27 @@ def test_embedding_adapter_preserves_azure_config() -> None:
     assert docs_client.model == "text-embedding-3-small"
     assert code_client.deployment == "code-embedding-deployment"
     assert docs_client.deployment == "docs-embedding-deployment"
+
+
+def test_embedding_templates_reach_role_specific_adapters() -> None:
+    config = build_provider_config(
+        provider_name="azure_openai",
+        provider_cls=AzureOpenAIEmbeddingProvider,
+        raw_config={
+            **_embedding_config(),
+            "code_embedding_templates": {"query": "search_query: {text}"},
+            "docs_embedding_templates": {"document": "search_document: {text}"},
+        },
+        section="embedding_provider",
+    )
+    provider = AzureOpenAIEmbeddingProvider(cast(AzureOpenAIEmbeddingConfig, config))
+
+    assert provider.get_embed_model_code().templates == EmbeddingTemplates(
+        query="search_query: {text}"
+    )
+    assert provider.get_embed_model_docs().templates == EmbeddingTemplates(
+        document="search_document: {text}"
+    )
 
 
 def test_providers_accept_separate_chat_and_embedding_callbacks() -> None:

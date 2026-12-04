@@ -470,6 +470,9 @@ embedding_provider:
       X-Embedding: test
   code_extra_kwargs:
       dimensions: 1536
+  docs_embedding_templates:
+      query: "task: question answering | query: {text}"
+      document: "title: none | text: {text}"
 """,
     )
     monkeypatch.setenv("CUSTOM_OPENAI_EMBEDDING_KEY", "embedding-key")
@@ -489,6 +492,10 @@ embedding_provider:
         "code_embedding_model": "text-embedding-3-large",
         "docs_embedding_model": "text-embedding-3-small",
         "code_extra_kwargs": {"dimensions": 1536},
+        "docs_embedding_templates": {
+            "query": "task: question answering | query: {text}",
+            "document": "title: none | text: {text}",
+        },
     }
 
 

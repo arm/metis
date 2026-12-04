@@ -15,6 +15,7 @@ from pydantic import SecretStr
 
 from metis.providers.base import ChatProvider
 from metis.providers.base import EmbeddingProvider
+from metis.providers.embedding_adapter import EmbeddingTemplates
 from metis.providers.embedding_adapter import LangChainEmbeddingAdapter
 from metis.utils import tiktoken_token_count
 
@@ -36,6 +37,8 @@ class OpenAICompatibleEmbeddingConfig(TypedDict, total=False):
     docs_embedding_model: Required[str]
     code_extra_kwargs: Mapping[str, object]
     docs_extra_kwargs: Mapping[str, object]
+    code_embedding_templates: Mapping[str, str]
+    docs_embedding_templates: Mapping[str, str]
 
 
 OPENAI_COMPATIBLE_EMBEDDING_COPY_KEYS = (
@@ -45,6 +48,8 @@ OPENAI_COMPATIBLE_EMBEDDING_COPY_KEYS = (
     "docs_embedding_model",
     "code_extra_kwargs",
     "docs_extra_kwargs",
+    "code_embedding_templates",
+    "docs_embedding_templates",
 )
 
 
@@ -157,6 +162,12 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
         self.docs_embedding_model = config.get("docs_embedding_model")
         self.code_extra_kwargs = dict(config.get("code_extra_kwargs", {}))
         self.docs_extra_kwargs = dict(config.get("docs_extra_kwargs", {}))
+        self.code_embedding_templates = EmbeddingTemplates.from_config(
+            config.get("code_embedding_templates"), key="code_embedding_templates"
+        )
+        self.docs_embedding_templates = EmbeddingTemplates.from_config(
+            config.get("docs_embedding_templates"), key="docs_embedding_templates"
+        )
 
         if not self.code_embedding_model or not self.docs_embedding_model:
             raise ValueError(
@@ -171,6 +182,7 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             self.code_embedding_model,
             self.code_extra_kwargs,
             callback_manager=callback_manager,
+            templates=self.code_embedding_templates,
         )
 
     def get_embed_model_docs(
@@ -180,6 +192,7 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             self.docs_embedding_model,
             self.docs_extra_kwargs,
             callback_manager=callback_manager,
+            templates=self.docs_embedding_templates,
         )
 
     def _build_embedding_model(
@@ -187,6 +200,8 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
         model_name: str,
         extra_kwargs: dict[str, object],
         callback_manager: CallbackManager | None = None,
+        *,
+        templates: EmbeddingTemplates | None = None,
     ) -> LangChainEmbeddingAdapter:
         params: dict[str, object] = {"model": model_name}
         if self.api_key:
@@ -207,4 +222,5 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             client,
             model_name=model_name,
             callback_manager=callback_manager,
+            templates=templates,
         )

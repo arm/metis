@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, NotRequired, Required, TypedDict, cast
 
 from langchain_core.callbacks import Callbacks
@@ -13,6 +14,7 @@ from pydantic import SecretStr
 
 from metis.providers.base import ChatProvider
 from metis.providers.base import EmbeddingProvider
+from metis.providers.embedding_adapter import EmbeddingTemplates
 from metis.providers.embedding_adapter import LangChainEmbeddingAdapter
 from metis.providers.config import ApiKeySources
 from metis.providers.config import ProviderConfigSpec
@@ -39,6 +41,8 @@ class AzureOpenAIEmbeddingConfig(TypedDict, total=False):
     docs_embedding_model: Required[str]
     code_deployment: Required[str]
     docs_deployment: Required[str]
+    code_embedding_templates: NotRequired[Mapping[str, str]]
+    docs_embedding_templates: NotRequired[Mapping[str, str]]
 
 
 class AzureOpenAIProvider(ChatProvider):
@@ -160,6 +164,8 @@ class AzureOpenAIEmbeddingProvider(EmbeddingProvider):
             "docs_embedding_model",
             "code_deployment",
             "docs_deployment",
+            "code_embedding_templates",
+            "docs_embedding_templates",
         ),
     )
 
@@ -171,6 +177,12 @@ class AzureOpenAIEmbeddingProvider(EmbeddingProvider):
         self.docs_embedding_model = config["docs_embedding_model"]
         self.code_deployment = config["code_deployment"]
         self.docs_deployment = config["docs_deployment"]
+        self.code_embedding_templates = EmbeddingTemplates.from_config(
+            config.get("code_embedding_templates"), key="code_embedding_templates"
+        )
+        self.docs_embedding_templates = EmbeddingTemplates.from_config(
+            config.get("docs_embedding_templates"), key="docs_embedding_templates"
+        )
 
     def get_embed_model_code(
         self, *, callback_manager: CallbackManager | None = None
@@ -182,6 +194,7 @@ class AzureOpenAIEmbeddingProvider(EmbeddingProvider):
             ),
             model_name=self.code_embedding_model,
             callback_manager=callback_manager,
+            templates=self.code_embedding_templates,
         )
 
     def get_embed_model_docs(
@@ -194,6 +207,7 @@ class AzureOpenAIEmbeddingProvider(EmbeddingProvider):
             ),
             model_name=self.docs_embedding_model,
             callback_manager=callback_manager,
+            templates=self.docs_embedding_templates,
         )
 
     def _build_embeddings_client(
