@@ -9,6 +9,7 @@ import pytest
 from langchain_core.embeddings import Embeddings
 from llama_index.core import VectorStoreIndex
 from llama_index.core.schema import TextNode
+from llama_index.core.storage.kvstore.simple_kvstore import SimpleKVStore
 
 from metis.providers.embedding_adapter import EmbeddingTemplates
 from metis.providers.embedding_adapter import LangChainEmbeddingAdapter
@@ -89,6 +90,25 @@ def test_one_template_does_not_format_the_other_input_kind() -> None:
 
     assert client.queries == ["search_query: question"]
     assert client.documents == ["chunk"]
+
+
+def test_cached_vectors_follow_the_formatted_input() -> None:
+    client = RecordingEmbeddings()
+    adapter = _adapter(
+        client, EmbeddingTemplates(query=QUERY_TEMPLATE, document=DOCUMENT_TEMPLATE)
+    )
+    adapter.embeddings_cache = SimpleKVStore()
+
+    [document] = adapter.get_text_embedding_batch(["same"])
+    query = asyncio.run(adapter.aget_query_embedding("same"))
+
+    assert query != document
+    assert adapter.get_query_embedding("same") == query
+    assert adapter.get_text_embedding("same") == document
+    assert asyncio.run(adapter.aget_text_embedding("same")) == document
+    assert asyncio.run(adapter.aget_text_embedding_batch(["same"])) == [document]
+    assert client.documents == ["title: none | text: same"]
+    assert client.queries == ["task: code retrieval | query: same"]
 
 
 def test_templates_substitute_only_the_text_placeholder() -> None:

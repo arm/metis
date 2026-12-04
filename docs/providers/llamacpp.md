@@ -52,6 +52,9 @@ embedding_provider:
   docs_embedding_templates:
     query: "search_query: {text}"
     document: "search_document: {text}"
+
+metis_engine:
+  embed_dim: 768  # Output dimension of nomic-embed-text v1.5
 ```
 
 - `base_url` defaults to `http://localhost:8080/v1` if not configured.

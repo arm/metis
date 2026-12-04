@@ -94,25 +94,52 @@ class LangChainEmbeddingAdapter(BaseEmbedding):
     def templates(self) -> EmbeddingTemplates:
         return self._templates
 
-    def _get_query_embedding(self, query: str) -> Embedding:
-        return self._client.embed_query(self._templates.format_query(query))
+    # LlamaIndex keys its cache and reports usage from these public inputs.
+    def get_query_embedding(self, query: str) -> Embedding:
+        return super().get_query_embedding(self._templates.format_query(query))
 
-    async def _aget_query_embedding(self, query: str) -> Embedding:
-        return await self._client.aembed_query(self._templates.format_query(query))
+    async def aget_query_embedding(self, query: str) -> Embedding:
+        return await super().aget_query_embedding(self._templates.format_query(query))
 
-    def _get_text_embedding(self, text: str) -> Embedding:
-        return self._client.embed_documents([self._templates.format_document(text)])[0]
+    def get_text_embedding(self, text: str) -> Embedding:
+        return super().get_text_embedding(self._templates.format_document(text))
 
-    async def _aget_text_embedding(self, text: str) -> Embedding:
-        return (
-            await self._client.aembed_documents([self._templates.format_document(text)])
-        )[0]
+    async def aget_text_embedding(self, text: str) -> Embedding:
+        return await super().aget_text_embedding(self._templates.format_document(text))
 
-    def _get_text_embeddings(self, texts: list[str]) -> list[Embedding]:
-        return self._client.embed_documents(self._format_documents(texts))
+    def get_text_embedding_batch(
+        self, texts: list[str], show_progress: bool = False, **kwargs: object
+    ) -> list[Embedding]:
+        return super().get_text_embedding_batch(
+            self._format_documents(texts), show_progress=show_progress, **kwargs
+        )
 
-    async def _aget_text_embeddings(self, texts: list[str]) -> list[Embedding]:
-        return await self._client.aembed_documents(self._format_documents(texts))
+    async def aget_text_embedding_batch(
+        self, texts: list[str], show_progress: bool = False, **kwargs: object
+    ) -> list[Embedding]:
+        return await super().aget_text_embedding_batch(
+            self._format_documents(texts), show_progress=show_progress, **kwargs
+        )
 
     def _format_documents(self, texts: list[str]) -> list[str]:
+        if self._templates.document is None:
+            return texts
         return [self._templates.format_document(text) for text in texts]
+
+    def _get_query_embedding(self, query: str) -> Embedding:
+        return self._client.embed_query(query)
+
+    async def _aget_query_embedding(self, query: str) -> Embedding:
+        return await self._client.aembed_query(query)
+
+    def _get_text_embedding(self, text: str) -> Embedding:
+        return self._client.embed_documents([text])[0]
+
+    async def _aget_text_embedding(self, text: str) -> Embedding:
+        return (await self._client.aembed_documents([text]))[0]
+
+    def _get_text_embeddings(self, texts: list[str]) -> list[Embedding]:
+        return self._client.embed_documents(texts)
+
+    async def _aget_text_embeddings(self, texts: list[str]) -> list[Embedding]:
+        return await self._client.aembed_documents(texts)

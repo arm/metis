@@ -26,7 +26,7 @@ metis_engine:
 
   max_token_length: 120000
   max_workers: 8
-  embed_dim: 4096
+  embed_dim: 768
   doc_chunk_size: 320
   doc_chunk_overlap: 64
   metisignore_file: .metisignore # you can also use .gitignore

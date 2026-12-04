@@ -147,6 +147,8 @@ vector backend does not already supply both embedding models. This includes the
 use a different provider for embeddings than for chat (e.g. Anthropic chat +
 OpenAI embeddings), add a separate `embedding_provider` block — see
 [docs/providers/embedding-provider.md](docs/providers/embedding-provider.md).
+For models that require different instructions for search queries and indexed
+chunks, configure [query and document templates](docs/providers/embedding-provider.md#query-and-document-templates).
 
 ### 3. Run Analysis
 

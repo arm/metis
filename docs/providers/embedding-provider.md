@@ -48,11 +48,22 @@ built-in embedding provider accepts both keys. Each takes an optional `query`
 template, applied to retrieval queries such as `index_search`, and an optional
 `document` template, applied to indexed chunks during index builds and updates.
 
+To use Gemini Embedding 2, set `GEMINI_API_KEY` and configure Google's
+[OpenAI-compatible embeddings endpoint](https://ai.google.dev/gemini-api/docs/openai#embeddings).
+Disable client-side tokenization for both indexes so Google receives the
+formatted text.
+
 ```yaml
 embedding_provider:
   name: "openai"
+  base_url: "https://generativelanguage.googleapis.com/v1beta/openai/"
+  api_key_env: "GEMINI_API_KEY"
   code_embedding_model: "gemini-embedding-2"
   docs_embedding_model: "gemini-embedding-2"
+  code_extra_kwargs:
+    check_embedding_ctx_length: false
+  docs_extra_kwargs:
+    check_embedding_ctx_length: false
   code_embedding_templates:
     query: "task: code retrieval | query: {text}"
     document: "title: none | text: {text}"
@@ -69,14 +80,15 @@ example, `nomic-embed-text` expects `search_query: {text}` and
 `search_document: {text}`.
 
 The document template wraps the text LlamaIndex embeds for a chunk, including
-its metadata header such as `file_path`; Metis supplies no separate title. When
-a client splits an input longer than its context length, only the first piece
-carries the template. Usage estimates count the text before templates apply.
+its metadata header such as `file_path`. Usage estimates include the formatted
+text. If the embedding client splits long inputs, it applies its split after
+formatting. Keep each formatted input within the model's context window when
+every chunk needs the full instruction.
 
 Stored vectors keep the document format they were built with, and Metis does
 not record it. Rebuild the index after adding, changing, or removing a
-`document` template; an index built with another format still answers queries,
-but less accurately.
+`document` template. For PostgreSQL, select a fresh schema with
+`--project-schema` so retrieval uses only the newly embedded chunks.
 
 Keep live credentials out of committed config. For local smoke tests, put
 provider YAMLs and any `.env` file under ignored local paths such as
