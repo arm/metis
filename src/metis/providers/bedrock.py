@@ -11,6 +11,7 @@ from llama_index.core.callbacks import CallbackManager
 
 from metis.providers.base import ChatProvider
 from metis.providers.base import EmbeddingProvider
+from metis.providers.embedding_adapter import EmbeddingTemplates
 from metis.providers.embedding_adapter import LangChainEmbeddingAdapter
 from metis.providers.config import ProviderConfigSpec
 from metis.utils import count_tokens as count_tokens_for_model
@@ -56,6 +57,8 @@ class BedrockEmbeddingConfig(TypedDict, total=False):
     aws_secret_access_key: str
     aws_session_token: str
     endpoint_url: str
+    code_embedding_templates: Mapping[str, str]
+    docs_embedding_templates: Mapping[str, str]
 
 
 def _credential_kwargs(config: Mapping[str, object]) -> dict[str, object]:
@@ -157,6 +160,8 @@ class BedrockEmbeddingProvider(EmbeddingProvider):
             **AWS_CREDENTIAL_CONFIG,
             "code_embedding_model": ("code_embedding_model",),
             "docs_embedding_model": ("docs_embedding_model",),
+            "code_embedding_templates": ("code_embedding_templates",),
+            "docs_embedding_templates": ("docs_embedding_templates",),
         },
     )
 
@@ -164,6 +169,12 @@ class BedrockEmbeddingProvider(EmbeddingProvider):
         self.config = config
         self.code_embedding_model = config.get("code_embedding_model")
         self.docs_embedding_model = config.get("docs_embedding_model")
+        self.code_embedding_templates = EmbeddingTemplates.from_config(
+            config.get("code_embedding_templates"), key="code_embedding_templates"
+        )
+        self.docs_embedding_templates = EmbeddingTemplates.from_config(
+            config.get("docs_embedding_templates"), key="docs_embedding_templates"
+        )
         self._credentials = _credential_kwargs(config)
 
         if not self.code_embedding_model or not self.docs_embedding_model:
@@ -178,6 +189,7 @@ class BedrockEmbeddingProvider(EmbeddingProvider):
         return self._build_embedding_model(
             self.code_embedding_model,
             callback_manager=callback_manager,
+            templates=self.code_embedding_templates,
         )
 
     def get_embed_model_docs(
@@ -186,12 +198,15 @@ class BedrockEmbeddingProvider(EmbeddingProvider):
         return self._build_embedding_model(
             self.docs_embedding_model,
             callback_manager=callback_manager,
+            templates=self.docs_embedding_templates,
         )
 
     def _build_embedding_model(
         self,
         model_name: str,
         callback_manager: CallbackManager | None = None,
+        *,
+        templates: EmbeddingTemplates | None = None,
     ) -> LangChainEmbeddingAdapter:
         if BedrockEmbeddings is None:
             raise ModuleNotFoundError(
@@ -206,4 +221,5 @@ class BedrockEmbeddingProvider(EmbeddingProvider):
             client,
             model_name=model_name,
             callback_manager=callback_manager,
+            templates=templates,
         )

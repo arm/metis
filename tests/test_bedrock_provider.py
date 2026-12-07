@@ -19,6 +19,8 @@ from metis.configuration import load_runtime_config
 from metis.providers.bedrock import BedrockEmbeddingProvider
 from metis.providers.bedrock import BedrockProvider
 from metis.providers.bedrock import _credential_kwargs
+from metis.providers.config import build_provider_config
+from metis.providers.embedding_adapter import EmbeddingTemplates
 from metis.providers.embedding_adapter import LangChainEmbeddingAdapter
 
 
@@ -116,6 +118,28 @@ def test_embedding_adapter_wraps_bedrock_embeddings(mock_embed):
     embed_kwargs = mock_embed.call_args_list[0].kwargs
     assert embed_kwargs["model_id"] == "amazon.titan-embed-text-v2:0"
     assert embed_kwargs["region_name"] == "us-east-1"
+
+
+@patch("metis.providers.bedrock.BedrockEmbeddings")
+def test_embedding_templates_reach_role_specific_adapters(mock_embed):
+    config = build_provider_config(
+        provider_name="bedrock",
+        provider_cls=BedrockEmbeddingProvider,
+        raw_config=_embedding_config(
+            code_embedding_templates={"query": "search_query: {text}"},
+            docs_embedding_templates={"document": "search_document: {text}"},
+        ),
+        section="embedding_provider",
+    )
+    provider = BedrockEmbeddingProvider(config)
+
+    assert provider.get_embed_model_code().templates == EmbeddingTemplates(
+        query="search_query: {text}"
+    )
+    assert provider.get_embed_model_docs().templates == EmbeddingTemplates(
+        document="search_document: {text}"
+    )
+    assert "code_embedding_templates" not in mock_embed.call_args_list[0].kwargs
 
 
 def test_credential_kwargs_omit_explicit_keys_when_unset():
