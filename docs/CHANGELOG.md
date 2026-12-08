@@ -15,6 +15,13 @@
 * **reachability:** Reuse a graph-wide reverse-call index during finding annotation and bound backward source-path searches by visited functions.
 
 
+## [2.2.0](https://github.com/arm/metis/compare/metis-v2.1.0...metis-v2.2.0) (2026-12-08)
+
+
+### Features
+
+* **providers:** add query and document embedding templates ([#413](https://github.com/arm/metis/issues/413)) ([6500866](https://github.com/arm/metis/commit/650086673ed0f996a6e5bcc9a467d910890f718f))
+
 ## [2.1.0](https://github.com/arm/metis/compare/metis-v2.0.0...metis-v2.1.0) (2026-11-30)
 
 
