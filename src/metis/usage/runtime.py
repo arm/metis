@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -31,13 +32,14 @@ def _safe_label(value: str) -> str:
     return "".join(ch if ch.isalnum() or ch in ("-", "_", ".") else "_" for ch in value)
 
 
-@dataclass(frozen=True)
+@dataclass
 class UsageCommand:
     scope_id: str
     command_name: str
     display_name: str
     sequence: int
     target: str | None = None
+    elapsed_seconds: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -115,8 +117,12 @@ class UsageRuntime:
             target=target,
         )
 
-        with usage_scope(scope_id), usage_operation(command_name):
-            yield command
+        started = time.monotonic()
+        try:
+            with usage_scope(scope_id), usage_operation(command_name):
+                yield command
+        finally:
+            command.elapsed_seconds = time.monotonic() - started
 
     def finalize_command(self, command: UsageCommand) -> dict[str, Any]:
         current = self.snapshot_scope(command.scope_id)
@@ -128,6 +134,7 @@ class UsageRuntime:
             "sequence": command.sequence,
             "target": command.target,
             "summary": current,
+            "elapsed_seconds": round(command.elapsed_seconds, 3),
             "cumulative": totals,
             "completed_at": _utc_now(),
         }
