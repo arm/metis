@@ -438,6 +438,8 @@ metis_engine:
 ```
 
 The optional CodeGraph input remains unset for third-party SARIF.
+To load a local SARIF file instead, set `execution.inputs.sarif` to its path;
+see [SARIF Triage Flow](triage-flow.md).
 
 ## Execution
 

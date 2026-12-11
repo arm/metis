@@ -3,6 +3,14 @@
 Triage accepts SARIF from Metis or other tools and annotates existing findings;
 it does not discover new findings. The packaged graph supplies Review's SARIF.
 A triage-only run uses existing SARIF without running Review.
+
+For standalone triage, set `metis_engine.execution.inputs.sarif` to either an
+inline SARIF mapping or a local JSON filepath, and bind the triage stage's
+`inputs.sarif` to `$inputs.sarif`. Paths may be absolute or relative to the
+current working directory. Metis loads and validates the file before execution
+without modifying it. To consume an earlier stage's output, bind directly to
+`review.sarif` instead. See the [Triage graph example](execution-graph.md#triage).
+
 The interactive command also accepts Metis review and SARIF `.json` files,
 preserving their structure, decisions, and evidence. Completed findings are skipped
 unless `--include-triaged` is set. Invalid input fails before model calls or output

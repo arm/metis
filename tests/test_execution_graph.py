@@ -1255,6 +1255,103 @@ def test_third_party_sarif_runs_initialize_then_triage():
     assert calls == ["index", "triage"]
 
 
+@pytest.mark.parametrize("source", ["inline", "absolute", "relative"])
+def test_standalone_triage_accepts_local_sarif(tmp_path, monkeypatch, source):
+    monkeypatch.chdir(tmp_path)
+    example_sarif = {
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {"driver": {"name": "External scanner"}},
+                "results": [{"message": {"text": "Review this finding"}}],
+            }
+        ],
+        "properties": {"externalMetadata": "preserved"},
+    }
+
+    path = tmp_path / "scan.with.dots.sarif"
+    original_sarif_json = json.dumps(example_sarif)
+    path.write_text(original_sarif_json, encoding="utf-8")
+
+    inputs = {
+        "inline": example_sarif,
+        "absolute": str(path),
+        "relative": path.name,
+    }
+    configuration = ExecutionConfiguration.model_validate(
+        {
+            "inputs": {"sarif": inputs[source]},
+            "stages": {
+                "triage": {
+                    "inputs": {"sarif": "$inputs.sarif"},
+                    "nodes": {
+                        "triage": {"capabilities": ["navigation"]},
+                        "result": {"formats": ["sarif"]},
+                    },
+                }
+            },
+        }
+    )
+
+    runs = []
+    service, calls = _service(configuration, triage_runs=runs)
+    try:
+        result = service.execute_graph()
+    finally:
+        service.close()
+
+    assert result.status is ExecutionStatus.OK
+    assert calls == ["triage"]
+    assert runs[0].total == 1
+    assert runs[0].remaining[0].message == "Review this finding"
+    assert result.outputs["triage"]["sarif"].model_dump(mode="json") == example_sarif
+    assert path.read_text(encoding="utf-8") == original_sarif_json
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "blank", "unreadable"])
+def test_execution_sarif_path_must_be_readable_file(tmp_path, monkeypatch, kind):
+    path = tmp_path / "scan.sarif"
+    sarif_path = str(path)
+
+    if kind == "directory":
+        path.mkdir()
+    elif kind == "blank":
+        sarif_path = "   "
+    elif kind == "unreadable":
+        # valid file that is unreadable due to permissions
+        path.write_text('{"version": "2.1.0", "runs": []}', encoding="utf-8")
+        loader = Mock(side_effect=PermissionError("permission denied"))
+        monkeypatch.setattr(
+            "metis.engine.stages.configuration.load_json_object_file", loader
+        )
+
+    # for kind "missing", the file is not created
+
+    with pytest.raises(ValidationError, match="SARIF input"):
+        ExecutionConfiguration.model_validate(
+            {"inputs": {"sarif": sarif_path}, "stages": {}}
+        )
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"not json", # plain text is not valid JSON syntax
+        b'{"version": "2.1.0", "runs": [], "runs": []}', # duplicate keys are rejected
+        b'{"version": "1.0.0", "runs": []}', # valid JSON, but bad SARIF version
+    ],
+    ids=["malformed-json", "duplicate-keys", "invalid-sarif"],
+)
+def test_execution_sarif_file_rejects_invalid_json_or_payload(tmp_path, content):
+    path = tmp_path / "scan.sarif"
+    path.write_bytes(content)
+
+    with pytest.raises(ValidationError, match=r"inputs\.sarif"):
+        ExecutionConfiguration.model_validate(
+            {"inputs": {"sarif": str(path)}, "stages": {}}
+        )
+
+
 def test_optional_execution_input_may_be_unset():
     configuration = ExecutionConfiguration.model_validate(
         {
