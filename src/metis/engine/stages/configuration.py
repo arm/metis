@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
@@ -14,9 +15,11 @@ from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import RootModel
 from pydantic import PrivateAttr
+from pydantic import field_validator
 from pydantic import model_validator
 
 from metis.engine.codegraph import CodeGraphReference
+from metis.json_io import load_json_object_file
 from metis.sarif.models import SarifPayload
 
 from ..execution.contracts import BUILTIN_STAGE_NAMES
@@ -119,6 +122,27 @@ class ExecutionInputs(BaseModel):
     codegraph: CodeGraphReference | None = None
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+    @field_validator("sarif", mode="before")
+    @classmethod
+    def load_sarif_input(cls, value: object) -> object:
+        """Resolve local files while keeping graph ports typed as SARIF payloads."""
+        if not isinstance(value, (str, Path)):
+            return value
+
+        if isinstance(value, str) and value.strip() == "":
+            raise ValueError("Execution SARIF input path must not be blank")
+
+        path = Path(value)
+        try:
+            if not path.is_file():
+                raise ValueError("path must identify a file")
+
+            return load_json_object_file(path)
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"Cannot load execution SARIF input from {str(path)!r}: {exc}"
+            ) from exc
 
 
 class ExecutionConfiguration(BaseModel):

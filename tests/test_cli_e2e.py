@@ -162,8 +162,9 @@ def test_cli_executes_installed_extension_and_publishes_reports(
         ),
     ],
 )
+@pytest.mark.parametrize("input_kind", ["inline", "file"])
 def test_config_only_triage_validates_findings_before_publication(
-    installed_execution_extension, tmp_path, runs, error
+    installed_execution_extension, tmp_path, runs, error, input_kind
 ):
     triage = load_execution_config()["stages"]["triage"]
     triage["inputs"] = {"sarif": "$inputs.sarif"}
@@ -180,10 +181,13 @@ def test_config_only_triage_validates_findings_before_publication(
     sarif = generate_sarif({"reviews": [{"file": "source.c", "reviews": [finding]}]})
     if runs is not None:
         sarif["runs"] = runs
+    source = tmp_path / "external.sarif"
+    original = json.dumps(sarif)
+    source.write_text(original, encoding="utf-8")
     write_execution_config(
         tmp_path / "input.yaml",
         {
-            "inputs": {"sarif": sarif},
+            "inputs": {"sarif": source.name if input_kind == "file" else sarif},
             "stages": {"triage": triage},
         },
     )
@@ -200,6 +204,7 @@ def test_config_only_triage_validates_findings_before_publication(
         config_file="input.yaml",
     )
 
+    assert source.read_text(encoding="utf-8") == original
     trace = [
         json.loads(line)
         for line in (tmp_path / "trace.ndjson").read_text().splitlines()
