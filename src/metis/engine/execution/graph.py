@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from pathlib import Path
-from typing import Any
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
@@ -60,6 +60,14 @@ class StageConfiguration(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    def dependencies(self, overrides: Collection[str] = ()) -> set[StageName]:
+        """Direct inputs replace data bindings, never explicit ordering constraints."""
+        return set(self.depends_on) | {
+            source.partition(".")[0]
+            for port, source in self.inputs.items()
+            if port not in overrides and not source.startswith("$inputs.")
+        }
+
     @model_validator(mode="after")
     def require_nodes(self) -> "StageConfiguration":
         if not self.nodes:
@@ -83,23 +91,17 @@ class StageConfiguration(BaseModel):
         return self
 
 
-def _topological_order(
-    predecessors: dict[Any, set[Any]],
-    preferred_order: tuple[Any, ...],
-) -> tuple[Any, ...]:
-    remaining = {name: set(values) for name, values in predecessors.items()}
-    order: list[Any] = []
+def _topological_order(predecessors: dict[str, set[str]]) -> tuple[str, ...]:
+    """Keep declaration order among nodes or stages that become ready together."""
+    remaining = {name: deps.copy() for name, deps in predecessors.items()}
+    order: list[str] = []
     while remaining:
-        ready = [
-            name
-            for name in preferred_order
-            if name in remaining and not remaining[name]
-        ]
+        ready = [name for name, deps in remaining.items() if not deps]
         if not ready:
-            cycle = ", ".join(sorted(str(name) for name in remaining))
+            cycle = ", ".join(sorted(remaining))
             raise ValueError(f"Execution graph contains a cycle: {cycle}")
+        order.extend(ready)
         for name in ready:
-            order.append(name)
             del remaining[name]
         for dependencies in remaining.values():
             dependencies.difference_update(ready)

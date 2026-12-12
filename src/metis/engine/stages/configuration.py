@@ -241,18 +241,8 @@ class ExecutionConfiguration(BaseModel):
         return self
 
     def stage_order(self) -> tuple[StageName, ...]:
-        predecessors: dict[StageName, set[StageName]] = {}
-        for stage_name, stage in self.stages.configured():
-            dependencies = set(stage.depends_on)
-            for source in stage.inputs.values():
-                if source.startswith("$inputs."):
-                    continue
-                source_stage, _, _ = source.partition(".")
-                dependencies.add(source_stage)
-            predecessors[stage_name] = dependencies
         return _topological_order(
-            predecessors,
-            tuple(name for name, _stage in self.stages.configured()),
+            {name: stage.dependencies() for name, stage in self.stages.configured()}
         )
 
     def stage_contracts(self) -> Mapping[StageName, _ResolvedStageContract]:

@@ -691,7 +691,7 @@ def test_engine_api_preserves_command_parentage(tmp_path):
     engine.codebase_path = str(tmp_path)
     engine.execution = SimpleNamespace(
         _stage_order=(),
-        _stages={},
+        stages={},
         execute_graph=lambda **_kwargs: ExecutionResult(
             ExecutionStatus.OK,
             {"review": {"value": "done"}},

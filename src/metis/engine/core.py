@@ -294,7 +294,7 @@ class MetisEngine:
         return self._execute_streaming(
             "review",
             {"mode": mode, "target": target},
-            streaming_stages(self.execution._stages, "review"),
+            streaming_stages(self.execution.stages, "review"),
             run=lambda output: self.execution.execute_review(
                 ReviewCommand(mode=mode, target=target),
                 callbacks=output.callbacks(callbacks),
@@ -327,7 +327,7 @@ class MetisEngine:
         return self._execute_streaming(
             "configured_graph",
             {"include_triaged": include_triaged},
-            streaming_stages(self.execution._stages),
+            streaming_stages(self.execution.stages),
             run=lambda output: self.execution.execute_graph(
                 include_triaged=include_triaged,
                 callbacks=output.callbacks(callbacks),
@@ -463,7 +463,7 @@ class MetisEngine:
         return self._execute_streaming(
             "triage",
             {"include_triaged": options.include_triaged},
-            streaming_stages(self.execution._stages, "triage"),
+            streaming_stages(self.execution.stages, "triage"),
             run=lambda output: self.execution.execute_triage(
                 payload,
                 codegraph=codegraph,
@@ -481,6 +481,10 @@ class MetisEngine:
             span_diagnostics=False,
         )
 
+    @property
+    def supports_file_triage(self) -> bool:
+        return "triage" in streaming_stages(self.execution.stages, "triage")
+
     def execute_triage_file(
         self,
         source: str | Path,
@@ -495,7 +499,7 @@ class MetisEngine:
         """Triage a JSON report with the built-in classifier and return its path."""
         if self._triage_service is None:
             raise RuntimeError("Triage stage is not configured")
-        if "triage" not in streaming_stages(self.execution._stages, "triage"):
+        if not self.supports_file_triage:
             raise RuntimeError(
                 "File triage requires a compatible built-in triage stage"
             )

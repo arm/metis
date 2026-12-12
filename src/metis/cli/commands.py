@@ -10,7 +10,6 @@ from tempfile import TemporaryDirectory
 from rich.markup import escape
 
 from metis.engine.execution import ExecutionResult
-from metis.engine.nodes.builtins import streaming_stages
 from metis.json_io import load_json_object_file
 from metis.runtime_settings import TriageOptions
 from metis.sarif.triage import load_sarif_file
@@ -20,7 +19,6 @@ from metis.utils import read_file_content
 from metis.utils import resolve_path_within_root
 from metis.utils import safe_decode_unicode
 
-from .command_runtime import CommandRuntime
 from .console import print_console
 from .console import show_version as show_version
 from .output import graph_output_files
@@ -32,7 +30,6 @@ from .review_progress import ReviewCodeProgressReporter
 from .triage_cli import run_triage_action
 from .utils import build_standard_progress
 from .utils import check_file_exists
-from .utils import count_index_items
 from .utils import execution_callbacks
 from .utils import iterate_with_progress
 from .utils import with_spinner
@@ -79,7 +76,7 @@ Options:
     )
 
 
-def run_review(engine, patch_file, args, runtime: CommandRuntime):
+def run_review(engine, patch_file, args):
     if not Path(patch_file).is_file():
         raise FileNotFoundError(f"Patch file not found: {patch_file}")
     return _run_review_command(engine, "patch", patch_file, args, "Reviewing patch...")
@@ -109,7 +106,7 @@ def _result_formats(node, output_files):
     return tuple(dict.fromkeys(output_format(path) for path in output_files or ()))
 
 
-def run_file_review(engine, file_path, args, runtime: CommandRuntime):
+def run_file_review(engine, file_path, args):
     review_file_path = _codebase_target(engine, file_path)
     if not Path(review_file_path).is_file():
         raise FileNotFoundError(f"Review file not found: {review_file_path}")
@@ -118,7 +115,7 @@ def run_file_review(engine, file_path, args, runtime: CommandRuntime):
     )
 
 
-def run_dir_review(engine, dir_path, args, runtime: CommandRuntime):
+def run_dir_review(engine, dir_path, args):
     review_dir_path = _codebase_target(engine, dir_path)
     if not Path(review_dir_path).is_dir():
         raise NotADirectoryError(f"Review directory not found: {review_dir_path}")
@@ -127,7 +124,7 @@ def run_dir_review(engine, dir_path, args, runtime: CommandRuntime):
     )
 
 
-def run_review_code(engine, args, runtime: CommandRuntime):
+def run_review_code(engine, args):
     return _run_review_command(engine, "code", None, args, "Reviewing codebase...")
 
 
@@ -190,40 +187,23 @@ def _execute_review(
     callbacks = execution_callbacks(
         args, codebase_path=getattr(engine, "codebase_path", ".")
     )
-    kwargs = {
-        "target": target,
-        "callbacks": callbacks,
-    }
-    result_node = engine.execution._stages["review"].nodes.get("result")
+    kwargs = {"target": target, "callbacks": callbacks}
+    result_node = engine.execution.stages["review"].nodes.get("result")
     if result_node is not None and (
-        not getattr(args, "triage", False)
-        or "triage" in streaming_stages(engine.execution._stages, "triage")
+        not getattr(args, "triage", False) or engine.supports_file_triage
     ):
-        result_formats = _result_formats(result_node, args.output_file) or ("json",)
-        generated = (
-            bool(getattr(args, "_metis_generated_output", False))
-            or not args.output_file
-        )
+        formats = _result_formats(result_node, args.output_file) or ("json",)
+        paths = args.output_file
         filename = result_node.filename
-        if generated and filename is None and args.output_file:
-            filename = args.output_file[0]
-        paths = graph_output_files(
-            args.output_file,
-            {
-                "review": {
-                    "formats": result_formats,
-                    "filename": filename,
-                    "findings": {},
-                    "sarif": {},
-                }
-            },
-            args.quiet,
-            generated_output=generated,
+        if paths and getattr(args, "_metis_generated_output", False):
+            filename = filename or paths[0]
+            paths = None
+        args.output_file = graph_output_files(
+            paths, {"review": {"formats": formats, "filename": filename}}, planned=True
         )["review"]
-        args.output_file = paths
         args._metis_generated_output = False
         kwargs["output_path"] = streaming_output_files(
-            {"review": paths}, export_directory
+            {"review": args.output_file}, export_directory
         )["review"]
     if mode not in {"code", "dir"} or args.quiet:
         return with_spinner(
@@ -254,7 +234,7 @@ def _triage_review_output(engine, outputs, args):
         return run_triage_action(args, action=action)
 
 
-def run_init(engine, args, runtime: CommandRuntime):
+def run_init(engine, args):
     results = with_spinner(
         "Initializing codebase context...",
         engine.init_codebase,
@@ -288,25 +268,26 @@ def run_init(engine, args, runtime: CommandRuntime):
     )
 
 
-def run_index(engine, verbose=False, quiet=False):
-    if verbose:
-        print_console("[cyan]Indexing codebase...[/cyan]", quiet)
-        total = count_index_items(engine)
-        if total > 0:
-            iterate_with_progress(total, engine.indexing.index_prepare_nodes_iter())
-            with_timer(
-                "Embedding indexes...",
-                engine.indexing.index_finalize_embeddings,
-                quiet=quiet,
-            )
-            print_console("[green]Indexing completed successfully.[/green]", quiet)
-            return
+def run_index(engine, args):
+    total = 0
+    if args.verbose:
+        print_console("[cyan]Indexing codebase...[/cyan]", args.quiet)
+        total = engine.indexing.count_index_items()
+    if total > 0:
+        iterate_with_progress(total, engine.indexing.index_prepare_nodes_iter())
+        with_timer(
+            "Embedding indexes...",
+            engine.indexing.index_finalize_embeddings,
+            quiet=args.quiet,
+        )
+    else:
+        with_spinner(
+            "Indexing codebase...", engine.indexing.index_codebase, quiet=args.quiet
+        )
+    print_console("[green]Indexing completed successfully.[/green]", args.quiet)
 
-    with_spinner("Indexing codebase...", engine.indexing.index_codebase, quiet=quiet)
-    print_console("[green]Indexing completed successfully.[/green]", quiet)
 
-
-def run_update(engine, patch_file, args, runtime: CommandRuntime):
+def run_update(engine, patch_file, args):
     if not check_file_exists(patch_file):
         return
     file_diff = read_file_content(patch_file)
@@ -319,7 +300,7 @@ def run_update(engine, patch_file, args, runtime: CommandRuntime):
     print_console("[green]Index update completed.[/green]", args.quiet)
 
 
-def run_ask(engine, question, args, runtime: CommandRuntime):
+def run_ask(engine, question, args):
     answer = with_spinner(
         "Thinking...", engine.ask_question, question, quiet=args.quiet
     )
@@ -356,7 +337,7 @@ def _load_triage_input(path, suffix):
     return payload, None
 
 
-def run_triage(engine, findings_path, args, runtime: CommandRuntime):
+def run_triage(engine, findings_path, args):
     path = Path(findings_path)
     if not path.is_file():
         raise FileNotFoundError(f"File not found: {findings_path}")
@@ -364,8 +345,7 @@ def run_triage(engine, findings_path, args, runtime: CommandRuntime):
     if suffix not in {".json", ".sarif"}:
         raise ValueError("Only .sarif and .json input files are supported.")
 
-    stages = engine.execution._stages
-    stage = stages.get("triage")
+    stage = engine.execution.stages.get("triage")
     nodes = stage.nodes if stage is not None else {}
     result_node = next(
         (node for node in nodes.values() if node.filename is not None),
@@ -378,19 +358,13 @@ def run_triage(engine, findings_path, args, runtime: CommandRuntime):
     results = None
 
     with ExitStack() as stack:
-        if "triage" in streaming_stages(stages, "triage"):
+        if engine.supports_file_triage:
             if not formats and filename is None:
                 formats = ("sarif",)
-            plan = {
-                "formats": formats,
-                "filename": filename,
-                "sarif_path": findings_path,
-            }
             selected_outputs = graph_output_files(
                 args.output_file or ([findings_path] if filename is None else None),
-                {"triage": plan},
-                args.quiet,
-                generated_output=not args.output_file and filename is not None,
+                {"triage": {"formats": formats, "filename": filename}},
+                planned=True,
             )["triage"]
             compatible = {"json"} if suffix == ".json" else {"json", "sarif"}
             destination = next(

@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from urllib.parse import unquote
 
 import httpx
@@ -239,7 +240,8 @@ def triage_response(source, line):
 
 
 def memory_rows(root):
-    with sqlite3.connect(root / ".metis/memory/metis_memory.sqlite3") as connection:
+    database = root / ".metis/memory/metis_memory.sqlite3"
+    with closing(sqlite3.connect(database)) as connection:
         return connection.execute(
             "SELECT * FROM memory_records ORDER BY namespace, key"
         ).fetchall()
@@ -396,7 +398,8 @@ def test_combined_cli_refreshes_and_reuses_repository_context(
             "threat_model_snapshot"
         ]
         assert "threat_model_snapshot" not in json.dumps(requests[-1])
-    with sqlite3.connect(root / ".metis/codegraph.sqlite3") as connection:
+    database = root / ".metis/codegraph.sqlite3"
+    with closing(sqlite3.connect(database)) as connection:
         graphs = connection.execute("SELECT * FROM canonical_codegraph").fetchall()
         assert len(graphs) == 1
         assert (
@@ -407,7 +410,7 @@ def test_combined_cli_refreshes_and_reuses_repository_context(
         )
     request_batches.append((run(decisions), expected_claim))
     assert memory_rows(root) == rows
-    with sqlite3.connect(root / ".metis/codegraph.sqlite3") as connection:
+    with closing(sqlite3.connect(database)) as connection:
         assert (
             connection.execute("SELECT * FROM canonical_codegraph").fetchall() == graphs
         )

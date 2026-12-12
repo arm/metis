@@ -10,7 +10,6 @@ import pytest
 
 from metis.cli import commands
 from metis.cli import output as cli_output
-from metis.cli.command_runtime import CommandRuntime
 from metis.engine.stages.configuration import BUILTIN_STAGE_CONTRACTS
 from metis.engine.stages.configuration import ExecutionConfiguration
 from metis.execution_nodes import EmptyNodeConfiguration
@@ -50,9 +49,7 @@ def test_review_command_uses_result_filename_unless_cli_path_is_explicit(
     monkeypatch.setattr(commands, "_execute_review", lambda *_args, **_kwargs: outputs)
     monkeypatch.setattr(cli_output, "save_output", lambda *_args, **_kwargs: None)
 
-    commands.run_review_code(
-        object(), args, CommandRuntime(command="review_code", command_args=[])
-    )
+    commands.run_review_code(object(), args)
 
     assert args.output_file == [f"{expected_base}.sarif", f"{expected_base}.json"]
 
@@ -69,20 +66,11 @@ def test_triage_command_uses_result_filename_unless_cli_path_is_explicit(
     source.write_text(json.dumps(sarif if suffix == ".sarif" else {"reviews": []}))
     args = SimpleNamespace(quiet=True, output_file=output_files)
     saved = []
+    result = SimpleNamespace(filename="configured", formats=("sarif", "json"))
+    triage = SimpleNamespace(nodes={"result": result})
     engine = SimpleNamespace(
-        execution=SimpleNamespace(
-            _stages={
-                "triage": SimpleNamespace(
-                    nodes={
-                        "triage": SimpleNamespace(filename=None, formats=None),
-                        "result": SimpleNamespace(
-                            filename="configured", formats=("sarif", "json")
-                        ),
-                    },
-                    outputs=(),
-                ),
-            }
-        ),
+        supports_file_triage=True,
+        execution=SimpleNamespace(stages={"triage": triage}),
         execute_triage_file=lambda _source, _destination, **_kwargs: {"sarif": sarif},
     )
     monkeypatch.setattr(
@@ -92,9 +80,7 @@ def test_triage_command_uses_result_filename_unless_cli_path_is_explicit(
         cli_output, "save_output", lambda paths, *_args, **_kwargs: saved.extend(paths)
     )
 
-    commands.run_triage(
-        engine, str(source), args, CommandRuntime(command="triage", command_args=[])
-    )
+    commands.run_triage(engine, str(source), args)
 
     base = "explicit" if output_files else "configured"
     expected = [f"{base}.sarif", f"{base}.json"]

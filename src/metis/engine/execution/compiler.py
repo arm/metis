@@ -245,7 +245,7 @@ def compile_stage(
         name: _reference_annotation(stage_name, source, registrations)
         for name, source in output_bindings.items()
     }
-    order = _topological_order(predecessors, tuple(stage.nodes))
+    order = _topological_order(predecessors)
     return StagePlan(
         tuple(planned[name] for name in order),
         MappingProxyType(output_bindings),

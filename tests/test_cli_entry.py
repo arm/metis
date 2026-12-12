@@ -6,6 +6,7 @@ import sys
 from concurrent.futures import CancelledError
 from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -25,35 +26,46 @@ from metis.engine.execution import ExecutionStatus
 
 
 def _execution(configuration):
-    return SimpleNamespace(
-        configuration=configuration,
-        _stages={name: stage for name, stage in configuration.stages.configured()},
-    )
+    return SimpleNamespace(stages=dict(configuration.stages.configured()))
 
 
 @pytest.mark.parametrize(
-    ("command", "arguments"), [("triage", ["findings.sarif"]), ("ask", ["hi"])]
+    ("command", "arguments", "target", "display_name"),
+    [
+        (
+            "triage",
+            ["reports/my file.sarif"],
+            "reports/my file.sarif",
+            "triage my file.sarif",
+        ),
+        ("ask", ["explain", "this file"], None, "ask"),
+    ],
 )
-def test_interactive_command_with_global_triage_flag(monkeypatch, command, arguments):
+def test_interactive_command_with_global_triage_flag(
+    monkeypatch, command, arguments, target, display_name
+):
     args = SimpleNamespace(quiet=True, triage=True, output_file=None)
     engine = SimpleNamespace(
-        usage_command=lambda *_args, **_kwargs: nullcontext("command"),
+        usage_command=Mock(return_value=nullcontext("command")),
         finalize_usage_command=lambda _command: {
-            "display_name": command,
+            "display_name": display_name,
             "summary": {},
             "cumulative": {},
         },
     )
-    calls = []
-    monkeypatch.setattr(
-        command_registry.CommandSpec,
-        "invoke",
-        lambda self, engine, cmd_args, args, runtime: calls.append(
-            (runtime.command, cmd_args)
-        ),
+    handler = Mock()
+    monkeypatch.setitem(
+        command_registry.COMMANDS,
+        command,
+        replace(command_registry.COMMANDS[command], handler=handler),
     )
     assert session.execute_command(engine, command, arguments, args) is None
-    assert calls == [(command, arguments)]
+    engine.usage_command.assert_called_once_with(
+        command, target=target, display_name=display_name
+    )
+    handler.assert_called_once()
+    assert handler.call_args.args[:2] == (engine, " ".join(arguments))
+    assert handler.call_args.args[2].triage is True
 
 
 def test_interactive_output_override_does_not_replace_global_output(monkeypatch):
@@ -63,7 +75,7 @@ def test_interactive_output_override_does_not_replace_global_output(monkeypatch)
     monkeypatch.setattr(
         command_registry.CommandSpec,
         "invoke",
-        lambda self, engine, cmd_args, command_args, runtime: outputs.append(
+        lambda self, engine, cmd_args, command_args: outputs.append(
             (cmd_args, command_args.output_file)
         ),
     )
@@ -91,7 +103,13 @@ def test_interactive_loop_parses_quoted_paths_and_recovers_from_bad_quotes(monke
             "exit",
         ]
     )
-    monkeypatch.setattr(session, "prompt", lambda *_args, **_kwargs: next(inputs))
+    prompts = []
+
+    def prompt(_message, **settings):
+        prompts.append(settings)
+        return next(inputs)
+
+    monkeypatch.setattr("prompt_toolkit.prompt", prompt)
     monkeypatch.setattr(utils, "PG_SUPPORTED", False)
     calls = []
 
@@ -102,6 +120,9 @@ def test_interactive_loop_parses_quoted_paths_and_recovers_from_bad_quotes(monke
     monkeypatch.setattr(session, "execute_command", execute)
 
     assert session.run_interactive_loop(None, SimpleNamespace(quiet=True), None)
+    assert prompts[0]["completer"].words == list(command_registry.COMMANDS)
+    assert prompts[0]["completer"].ignore_case
+    assert all(item["history"] is prompts[0]["history"] for item in prompts)
     assert calls == [
         ("review_file", ["source file.py", "--output-file", "report file.json"]),
         ("exit", []),
@@ -156,7 +177,7 @@ def test_execute_graph_forwards_progress_and_finishes_reporter(
             }
         )
     engine = SimpleNamespace(
-        execution=SimpleNamespace(_stages=stages),
+        execution=SimpleNamespace(stages=stages),
         execute_graph=execute_graph,
     )
     args = SimpleNamespace(
@@ -602,6 +623,8 @@ def test_graph_cli_plans_and_projects_from_engine_configuration(
 
     def execute_graph(*, callbacks, **_kwargs):
         assert "checkpoint_callback" not in callbacks
+        assert _kwargs["output_path"] == str(tmp_path / "review.json")
+        assert _kwargs["triage_output_path"] == str(tmp_path / "triage.json")
         return ExecutionResult(ExecutionStatus.OK, outputs)
 
     engine = SimpleNamespace(
@@ -750,7 +773,7 @@ def test_postgres_prompt_checks_index_only_for_index_commands(
     calls = []
     monkeypatch.setattr(utils, "PG_SUPPORTED", True)
     monkeypatch.setattr(utils, "PGVectorStoreImpl", type(backend), raising=False)
-    monkeypatch.setattr(session, "prompt", lambda *a, **kw: next(inputs))
+    monkeypatch.setattr("prompt_toolkit.prompt", lambda *a, **kw: next(inputs))
 
     def execute(engine, command, command_args, args):
         calls.append(command)

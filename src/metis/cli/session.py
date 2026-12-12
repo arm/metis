@@ -11,8 +11,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from prompt_toolkit import prompt
-from prompt_toolkit.history import InMemoryHistory
 from rich.markup import escape
 from yaml import YAMLError
 
@@ -33,8 +31,6 @@ from metis.utils import read_file_content
 
 from . import utils
 from .command_registry import COMMANDS
-from .command_registry import completer
-from .command_runtime import CommandRuntime
 from .console import print_console
 from .console import print_error
 from .console import print_final_usage_summary
@@ -181,7 +177,7 @@ def _execute_command(engine, cmd, cmd_args, args):
     args = copy(args)
     cmd_args = list(cmd_args)
 
-    if spec.prepares_output_file:
+    if spec.mode != "meta":
         determine_output_file(cmd, args, cmd_args)
 
     if not spec.validate(cmd, cmd_args, args):
@@ -191,14 +187,15 @@ def _execute_command(engine, cmd, cmd_args, args):
 
     usage_command = None
     if spec.tracked:
+        target = cmd_args[0] if spec.mode == "path" else None
         usage_command = engine.usage_command(
             cmd,
-            target=spec.usage_target(cmd_args),
-            display_name=spec.usage_display_name(cmd, cmd_args),
+            target=target,
+            display_name=f"{cmd} {Path(target).name}" if target else cmd,
         )
 
     with usage_command if usage_command is not None else nullcontext() as command:
-        spec.invoke(engine, cmd_args, args, CommandRuntime(cmd, cmd_args))
+        spec.invoke(engine, cmd_args, args)
     if usage_command is None:
         return
 
@@ -212,10 +209,15 @@ def _execute_command(engine, cmd, cmd_args, args):
 
 
 def run_interactive_loop(engine, args, vector_backend):
+    from prompt_toolkit import prompt
+    from prompt_toolkit.completion import WordCompleter
+    from prompt_toolkit.history import InMemoryHistory
+
     print_console(
         "[bold cyan]Metis CLI. Type 'help' for usage, 'exit' to quit.[/bold cyan]",
         args.quiet,
     )
+    completer = WordCompleter(list(COMMANDS), ignore_case=True)
     history = InMemoryHistory()
 
     while True:
@@ -260,28 +262,22 @@ def _execute_graph_with_progress(
     export_directory,
     generated_bases=None,
 ) -> ExecutionResult:
-    stages = engine.execution._stages
-    planned = {}
+    stages = engine.execution.stages
+    requested = {}
     for name in ("review", "triage"):
         stage = stages.get(name)
         if stage is None or "result" not in stage.nodes:
             continue
         node = stage.nodes["result"]
-        planned[name] = {
-            "formats": node.formats or (),
-            "filename": node.filename,
-            "sarif": {},
-            **({"findings": {}} if name == "review" else {}),
-        }
-    paths: dict[str, list[str]] = {"review": [], "triage": []}
-    if planned:
-        paths = graph_output_files(
-            args.output_file,
-            planned,
-            args.quiet,
-            generated_output=getattr(args, "_metis_generated_output", False),
-            generated_bases=generated_bases,
-        )
+        requested[name] = {"formats": node.formats or (), "filename": node.filename}
+    paths = graph_output_files(
+        args.output_file if requested else None,
+        requested,
+        args.quiet,
+        planned=True,
+        generated_output=getattr(args, "_metis_generated_output", False),
+        generated_bases=generated_bases,
+    )
     destinations = streaming_output_files(paths, export_directory)
     kwargs = {
         "include_triaged": True if args.include_triaged else None,
@@ -348,7 +344,7 @@ def _execute_and_save_graph(engine, args, export_directory, triage_from_review):
 
 
 def _run_graph(engine, args, runlog_session) -> int:
-    triage = engine.execution.configuration.stages.triage
+    triage = engine.execution.stages.get("triage")
     triage_from_review = (
         triage is not None and triage.inputs.get("sarif") == "review.sarif"
     )

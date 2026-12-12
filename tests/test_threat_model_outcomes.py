@@ -347,6 +347,6 @@ def test_init_command_reports_the_initialization_outcome(monkeypatch, status, ex
         }
     )
 
-    commands.run_init(engine, SimpleNamespace(quiet=True, output_file=None), None)
+    commands.run_init(engine, SimpleNamespace(quiet=True, output_file=None))
 
     assert f"Threat model {expected}." in messages[0]

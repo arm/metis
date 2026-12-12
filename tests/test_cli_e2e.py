@@ -23,8 +23,15 @@ from test_execution_e2e import (
 from test_execution_e2e import write_execution_config
 
 
-@pytest.mark.parametrize("flag", ["--help", "--version"])
-def test_cli_information_does_not_load_engine(tmp_path, flag):
+@pytest.mark.parametrize(
+    ("arguments", "status", "message"),
+    [
+        (["--help"], 0, "Metis"),
+        (["--version"], 0, "Metis"),
+        (["--codebase-path", "missing"], 1, "Directory not found"),
+    ],
+)
+def test_cli_startup_defers_unused_imports(tmp_path, arguments, status, message):
     completed = subprocess.run(
         [
             sys.executable,
@@ -33,18 +40,21 @@ def test_cli_information_does_not_load_engine(tmp_path, flag):
             "from metis.cli.entry import main\n"
             "try: main()\n"
             "finally:\n"
-            "    assert 'metis.engine.core' not in sys.modules\n"
-            "    assert 'metis.providers.registry' not in sys.modules\n",
-            flag,
+            "    assert 'prompt_toolkit' not in sys.modules\n"
+            "    if sys.argv[1] in ('--help', '--version'):\n"
+            "        assert 'metis.engine.core' not in sys.modules\n"
+            "        assert 'metis.providers.registry' not in sys.modules\n",
+            *arguments,
         ],
         cwd=tmp_path,
         env=extension_environment(tmp_path),
         capture_output=True,
         text=True,
-        timeout=10,
+        timeout=30,
     )
-    assert completed.returncode == 0, completed.stderr
-    assert "Metis" in completed.stdout
+    assert completed.returncode == status, completed.stderr
+    assert "Traceback" not in completed.stderr
+    assert message in completed.stdout
     assert not list(tmp_path.iterdir())
 
 

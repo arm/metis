@@ -137,20 +137,6 @@ def output_files_for_formats(
     return selected
 
 
-def _generated_stage_output_base(output_files, stage, generated_bases):
-    if not output_files:
-        if generated_bases is None:
-            return []
-        if stage not in generated_bases:
-            generated_bases[stage] = str(
-                generated_results_base(f"graph_{stage}", ".json")
-            )
-        return [generated_bases[stage]]
-    base = Path(output_files[0])
-    stem = base.stem.removeprefix("graph_")
-    return [str(base.with_name(f"graph_{stage}_{stem}"))]
-
-
 def graph_output_files(
     output_files,
     outputs,
@@ -159,19 +145,26 @@ def graph_output_files(
     generated_output=False,
     partial=False,
     generated_bases=None,
+    planned=False,
 ):
+    """Plan declared destinations before execution or select validated reports afterwards."""
     review = outputs.get("review", {})
     triage_result = outputs.get("triage", {})
-    findings = review.get("findings", review.get("json_path"))
-    review_sarif = review.get("sarif")
-    if review_sarif is None:
-        review_sarif = review.get("sarif_path", review.get("json_path"))
-    triage_sarif = triage_result.get(
-        "sarif", triage_result.get("sarif_path", triage_result.get("json_path"))
-    )
+    if planned:
+        triage_available = "triage" in outputs
+    else:
+        triage_path = triage_result.get("sarif_path", triage_result.get("json_path"))
+        triage_available = triage_result.get("sarif", triage_path) is not None
 
     def review_available(name):
-        return (review_sarif if name == "sarif" else findings) is not None
+        if planned:
+            return "review" in outputs
+        if name == "sarif":
+            return (
+                review.get("sarif") is not None
+                or review.get("sarif_path", review.get("json_path")) is not None
+            )
+        return review.get("findings", review.get("json_path")) is not None
 
     review_formats = tuple(review.get("formats", ()))
     triage_formats = tuple(triage_result.get("formats", ()))
@@ -179,7 +172,7 @@ def graph_output_files(
         review_formats = tuple(
             name for name in review_formats if review_available(name)
         )
-        if triage_sarif is None:
+        if not triage_available:
             triage_formats = ()
     review_filename = review.get("filename")
     triage_filename = triage_result.get("filename")
@@ -210,7 +203,7 @@ def graph_output_files(
             triage_files.append(path)
         elif format_name in review_formats:
             review_files.append(path)
-        elif triage_sarif is not None:
+        elif triage_available:
             triage_formats = (*triage_formats, format_name)
             triage_files.append(path)
         elif review_available(format_name):
@@ -225,7 +218,7 @@ def graph_output_files(
         else:
             raise ValueError(f"Execution graph did not produce {format_name} output")
 
-    if triage_formats and triage_sarif is None:
+    if triage_formats and not triage_available:
         raise ValueError("Execution graph did not produce triage results")
     if not all(review_available(name) for name in review_formats):
         raise ValueError("Execution graph did not produce review results")
@@ -236,25 +229,31 @@ def graph_output_files(
     ):
         if not formats:
             continue
-        selected = stage_files[stage]
-        generated = not explicit_output or not selected
-        if generated:
-            if not explicit_output and filename is not None:
-                selected = [filename]
-            else:
-                selected = _generated_stage_output_base(
-                    output_files if not explicit_output else None,
-                    stage,
-                    generated_bases,
+        # Reuse the same fallback when publishing a stream planned before execution.
+        fallback = None
+        if generated_bases is not None:
+            if stage not in generated_bases:
+                generated_bases[stage] = str(
+                    generated_results_base(f"graph_{stage}", ".json")
                 )
-        fallback = _generated_stage_output_base(None, stage, generated_bases)
+            fallback = generated_bases[stage]
+        selected = stage_files[stage]
+        generated = not selected
+        if not explicit_output and filename is not None:
+            selected = [filename]
+        elif not explicit_output and output_files:
+            base = Path(output_files[0])
+            stem = base.stem.removeprefix("graph_")
+            selected = [str(base.with_name(f"graph_{stage}_{stem}"))]
+        elif not selected and fallback:
+            selected = [fallback]
         stage_files[stage] = output_files_for_formats(
             selected,
             formats,
             command=f"graph_{stage}",
             generated_output=generated,
             reserved_paths={Path(path) for path in stage_files[other]},
-            fallback_base=Path(fallback[0]) if fallback else None,
+            fallback_base=Path(fallback) if fallback else None,
         )
     return stage_files
 

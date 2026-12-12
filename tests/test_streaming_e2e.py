@@ -48,7 +48,7 @@ def test_cli_review_and_triage_stream_sarif(openai_cli, monkeypatch, interactive
         )
     )
     monkeypatch.setattr(
-        "metis.cli.session.prompt", lambda *_args, **_kwargs: next(commands)
+        "prompt_toolkit.prompt", lambda *_args, **_kwargs: next(commands)
     )
     reviews = review_response(source)
     run(

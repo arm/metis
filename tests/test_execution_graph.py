@@ -1122,6 +1122,27 @@ def test_direct_review_skips_unrelated_initialize_stage() -> None:
     assert calls == ["review"]
 
 
+@pytest.mark.parametrize(
+    ("depends_on", "expected"),
+    [
+        ([], ["triage"]),
+        (["initialize"], ["codegraph", "triage"]),
+        (["review"], ["codegraph", "review", "triage"]),
+    ],
+)
+def test_direct_triage_replaces_only_its_data_dependencies(depends_on, expected):
+    raw = _configuration().model_dump()
+    raw["stages"]["triage"]["depends_on"] = depends_on
+    service, calls = _service(ExecutionConfiguration.model_validate(raw))
+    try:
+        result = service.execute_triage({"version": "2.1.0", "runs": []})
+    finally:
+        service.close()
+
+    assert result.status is ExecutionStatus.OK
+    assert calls == expected
+
+
 def test_profiled_codegraph_fails_when_source_graph_is_incomplete():
     codegraphs = Mock()
     codegraphs.materialize.return_value = CodeGraphReference(

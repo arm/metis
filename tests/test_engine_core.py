@@ -105,6 +105,8 @@ def test_engine_execution_configuration_boundary(tmp_path, capability_settings, 
         assert engine.execution.configuration.model_dump() == expected.model_dump()
         if kind == "validated":
             assert engine.execution.configuration is configuration
+            configuration.stages.triage.nodes.clear()
+            assert engine.supports_file_triage
     if isinstance(configuration, dict):
         assert configuration == original
 
@@ -511,6 +513,7 @@ def test_explicit_review_producers_run_independently(engine, monkeypatch):
     )
     engine.execution.close()
     engine.execution = builtins.execution
+    assert not engine.supports_file_triage
 
     result = engine.execute_review("code")
 

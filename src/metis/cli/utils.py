@@ -218,11 +218,6 @@ def build_standard_progress(*, transient: bool):
     )
 
 
-def count_index_items(engine):
-    """Count total items to index via the indexing domain surface."""
-    return engine.indexing.count_index_items()
-
-
 def _check_path(path, exists, label, quiet):
     if not exists(Path(path)):
         print_console(f"[red]{label} not found:[/red] {escape(path)}", quiet)

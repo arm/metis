@@ -8,7 +8,6 @@ import json
 import pytest
 from metis import runlog
 from metis.cli import triage_cli
-from metis.cli.command_runtime import CommandRuntime
 from metis.cli.commands import run_triage
 from metis.cli.utils import save_output
 from metis.engine import ExecutionGraphError
@@ -22,18 +21,10 @@ from metis.sarif.triage import apply_triage_annotations
 from metis.sarif.writer import generate_sarif
 
 
-def _execution(formats=("sarif",), filename=None):
-    return SimpleNamespace(
-        _stages={
-            "triage": SimpleNamespace(
-                nodes={
-                    "triage": SimpleNamespace(formats=None, filename=None),
-                    "result": SimpleNamespace(formats=formats, filename=filename),
-                },
-                outputs=(),
-            )
-        }
-    )
+def _execution(formats=("sarif",), filename=None, terminal="result"):
+    result = SimpleNamespace(formats=formats, filename=filename)
+    triage = SimpleNamespace(nodes={terminal: result})
+    return SimpleNamespace(stages={"triage": triage})
 
 
 @pytest.mark.parametrize(
@@ -118,6 +109,7 @@ def test_run_triage_saves_every_configured_format(
     configured_path = tmp_path / filename if filename else None
 
     class _DummyEngine:
+        supports_file_triage = True
         execution = _execution(
             formats,
             str(configured_path) if filename else None,
@@ -140,15 +132,7 @@ def test_run_triage_saves_every_configured_format(
         output_file=None,
         include_triaged=False,
     )
-    run_triage(
-        _DummyEngine(),
-        str(sarif_path),
-        args,
-        CommandRuntime(
-            command="triage",
-            command_args=[str(sarif_path)],
-        ),
-    )
+    run_triage(_DummyEngine(), str(sarif_path), args)
 
     if filename:
         assert set(saved) == {
@@ -174,14 +158,14 @@ def test_run_triage_preserves_custom_node_output(
     }
     source = tmp_path / "input.json"
     source.write_text(json.dumps(original))
-    configured = _execution(
-        ("json", "sarif"), str(tmp_path / "custom") if configured_filename else None
-    )
-    stage = configured._stages["triage"]
-    stage.nodes = {terminal: stage.nodes["result"]}
 
     class Engine:
-        execution = configured
+        execution = _execution(
+            ("json", "sarif"),
+            str(tmp_path / "custom") if configured_filename else None,
+            terminal,
+        )
+        supports_file_triage = False
 
         def execute_triage(self, payload, **_kwargs):
             payload["runs"][0]["results"][0]["properties"].update(
@@ -199,7 +183,6 @@ def test_run_triage_preserves_custom_node_output(
         Engine(),
         str(source),
         SimpleNamespace(quiet=True, output_file=None),
-        CommandRuntime(command="triage", command_args=[str(source)]),
     )
     saved = json.loads((tmp_path / "custom.json").read_text())
     assert saved["extra"] == "keep"
@@ -297,24 +280,12 @@ def test_triage_saves_partial_annotations_before_raising(
         error = KeyboardInterrupt("interrupted")
         error.result = partial_result
     messages = []
-    stage = (
-        SimpleNamespace(
-            nodes={
-                "private_result": SimpleNamespace(
-                    filename=str(configured_base), formats=("json", "sarif")
-                )
-            }
-        )
-        if destination != "input"
-        else None
-    )
 
     class Engine:
+        supports_file_triage = True
         execution = _execution(
-            getattr(next(iter(stage.nodes.values())), "formats", ()) if stage else (),
-            getattr(next(iter(stage.nodes.values())), "filename", None)
-            if stage
-            else None,
+            ("json", "sarif") if destination != "input" else (),
+            str(configured_base) if destination != "input" else None,
         )
 
         def execute_triage_file(self, _source, destination, **_kwargs):
@@ -349,12 +320,7 @@ def test_triage_saves_partial_annotations_before_raising(
     )
 
     with pytest.raises(type(error)) as raised:
-        run_triage(
-            Engine(),
-            str(input_path),
-            args,
-            CommandRuntime(command="triage", command_args=[str(input_path)]),
-        )
+        run_triage(Engine(), str(input_path), args)
 
     assert raised.value is error
     assert not any("Triage complete" in message for message in messages)
@@ -412,6 +378,7 @@ def test_triage_accepts_explicit_format_and_reuses_json_export(tmp_path, input_f
 
     class _DummyEngine:
         execution = _execution(("json",))
+        supports_file_triage = True
 
         def execute_triage_file(self, _source, destination, **kwargs):
             assert "checkpoint_path" not in kwargs
@@ -426,12 +393,7 @@ def test_triage_accepts_explicit_format_and_reuses_json_export(tmp_path, input_f
         include_triaged=False,
     )
 
-    run_triage(
-        _DummyEngine(),
-        str(input_path),
-        args,
-        CommandRuntime(command="triage", command_args=[str(input_path)]),
-    )
+    run_triage(_DummyEngine(), str(input_path), args)
 
     assert json.loads(output_path.read_text())["version"] == "2.1.0"
     json_path = output_path.with_suffix(".json")
@@ -439,12 +401,7 @@ def test_triage_accepts_explicit_format_and_reuses_json_export(tmp_path, input_f
     assert exported == (results if input_suffix == "json" else source_payload)
 
     args.output_file = None
-    run_triage(
-        _DummyEngine(),
-        str(json_path),
-        args,
-        CommandRuntime(command="triage", command_args=[str(json_path)]),
-    )
+    run_triage(_DummyEngine(), str(json_path), args)
 
     assert json.loads(json_path.read_text()) == exported
 
@@ -463,12 +420,7 @@ def test_run_triage_rejects_invalid_input(tmp_path, filename, payload, error, me
     args = SimpleNamespace(quiet=False, output_file=None, include_triaged=False)
 
     with pytest.raises(error, match=message):
-        run_triage(
-            object(),
-            str(input_path),
-            args,
-            CommandRuntime(command="triage", command_args=[str(input_path)]),
-        )
+        run_triage(object(), str(input_path), args)
     if payload is not None:
         assert input_path.read_text(encoding="utf-8") == payload
 

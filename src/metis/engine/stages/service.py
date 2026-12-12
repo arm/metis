@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from functools import partial
 from threading import Condition
 from threading import Event
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
@@ -76,10 +77,12 @@ class ExecutionGraphService:
         entry_points: tuple[metadata.EntryPoint, ...] | None = None,
     ) -> None:
         self.configuration = configuration
-        self._stages = {
-            name: stage.model_copy(deep=True)
-            for name, stage in configuration.stages.configured()
-        }
+        self.stages = MappingProxyType(
+            {
+                name: stage.model_copy(deep=True)
+                for name, stage in configuration.stages.configured()
+            }
+        )
         self._stage_order = configuration.stage_order()
         self._inputs = configuration.inputs.model_copy(deep=True)
         self._engine_config = engine_config
@@ -204,28 +207,18 @@ class ExecutionGraphService:
         include_triaged: bool | None = None,
         output=None,
     ) -> ExecutionResult:
-        if target not in self._stages:
+        if target not in self.stages:
             return _unavailable_stage(target)
-        selected: set[StageName] = set()
-        pending = [target]
-        while pending:
-            name = pending.pop()
+        overrides = {target: initial_inputs or {}}
+        selected = {target}
+        for name in reversed(self._stage_order):
             if name in selected:
-                continue
-            selected.add(name)
-            stage = self._stages[name]
-            pending.extend(stage.depends_on)
-            pending.extend(
-                source.partition(".")[0]
-                for port, source in stage.inputs.items()
-                if not source.startswith("$inputs.")
-                and not (name == target and port in (initial_inputs or {}))
-            )
+                selected.update(self.stages[name].dependencies(overrides.get(name, ())))
         return self._execute_stages(
             tuple(name for name in self._stage_order if name in selected),
             callbacks=callbacks,
             include_triaged=include_triaged,
-            overrides={target: initial_inputs or {}},
+            overrides=overrides,
             output=output,
         )
 
@@ -316,7 +309,7 @@ class ExecutionGraphService:
         cancellation: Event,
         output=None,
     ) -> ExecutionResult:
-        stage = self._stages[stage_name]
+        stage = self.stages[stage_name]
         overrides = initial_inputs or {}
         inputs: dict[str, Any] = {
             name: None
@@ -403,7 +396,7 @@ class ExecutionGraphService:
     ) -> None:
         for stage_name in self._stage_order:
             contract = self._contracts[stage_name]
-            stage = self._stages[stage_name]
+            stage = self.stages[stage_name]
             initial_inputs = dict(contract.initial_inputs)
             for name in contract.stage_inputs:
                 source = stage.inputs.get(name)

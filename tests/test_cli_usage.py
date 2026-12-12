@@ -26,10 +26,8 @@ class _DummyEngine:
         self.closed = False
         self.indexing = self
         configuration = _kwargs["execution_config"]
-        self.execution = SimpleNamespace(
-            configuration=configuration,
-            _stages=dict(configuration.stages.configured()),
-        )
+        self.execution = SimpleNamespace(stages=dict(configuration.stages.configured()))
+        self.supports_file_triage = True
 
     def usage_command(self, command_name, target=None, display_name=None):
         return self.usage_runtime.command(
@@ -138,7 +136,7 @@ def _run_interactive(monkeypatch, tmp_path, command, *flags):
         "metis.cli.utils.console.print",
         lambda *args, **kwargs: captured.append(" ".join(str(arg) for arg in args)),
     )
-    monkeypatch.setattr(session, "prompt", Mock(side_effect=[command, EOFError]))
+    monkeypatch.setattr("prompt_toolkit.prompt", Mock(side_effect=[command, EOFError]))
     monkeypatch.setattr(
         "sys.argv", ["metis", "--interactive", *flags, "--codebase-path", str(tmp_path)]
     )

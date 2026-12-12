@@ -17,7 +17,7 @@ from metis.cli import commands
 from metis.cli import console
 from metis.cli import output as cli_output
 from metis.cli import review_checkpoints
-from metis.cli.command_runtime import CommandRuntime
+from metis.cli.command_registry import COMMANDS
 from metis.cli.review_checkpoints import review_checkpoint_callbacks
 from metis.cli.review_progress import ExecutionGraphProgressReporter
 from metis.cli.review_progress import ReviewCodeProgressReporter
@@ -61,14 +61,10 @@ class _Progress:
         return f"snapshot-{self.renderables}"
 
 
-def _execution(*, review_formats=("json",), triage_formats=("sarif",)):
-    stages = {}
-    for stage, formats in (("review", review_formats), ("triage", triage_formats)):
-        nodes = {"result": SimpleNamespace(formats=formats, filename=None)}
-        if stage == "triage":
-            nodes["triage"] = SimpleNamespace(formats=None, filename=None)
-        stages[stage] = SimpleNamespace(nodes=nodes, outputs=())
-    return SimpleNamespace(_stages=stages)
+def _execution(*, review_formats=("json",), result_node="result"):
+    result = SimpleNamespace(formats=review_formats, filename=None)
+    review = SimpleNamespace(nodes={result_node: result})
+    return SimpleNamespace(stages={"review": review})
 
 
 def test_console_prints_streamed_and_in_memory_reviews_identically(tmp_path, capsys):
@@ -395,6 +391,7 @@ def test_graph_progress_retires_triage_before_custom_stage(status) -> None:
         ("review_code", "code", None),
         ("review_patch", "patch", "change.diff"),
         ("review_file", "file", "a.c"),
+        ("review_dir", "dir", "src"),
     ],
 )
 def test_review_commands_route_through_graph(
@@ -429,16 +426,12 @@ def test_review_commands_route_through_graph(
     target = None
     if filename is not None:
         target_path = tmp_path / filename
-        target_path.write_text("review input", encoding="utf-8")
+        if mode == "dir":
+            target_path.mkdir()
+        else:
+            target_path.write_text("review input", encoding="utf-8")
         target = str(target_path)
-    runtime = CommandRuntime(command=command, command_args=[target] if target else [])
-
-    if command == "review_code":
-        commands.run_review_code(_Engine(), args, runtime)
-    elif command == "review_patch":
-        commands.run_review(_Engine(), target, args, runtime)
-    else:
-        commands.run_file_review(_Engine(), target, args, runtime)
+    COMMANDS[command].invoke(_Engine(), [target] if target else [], args)
 
     assert calls[0][0] == mode
     assert calls[0][1]["target"] == target
@@ -483,10 +476,7 @@ def test_review_paths_resolve_against_relative_codebase(
     monkeypatch.setattr(
         commands, "_run_review_command", lambda *arguments: calls.append(arguments)
     )
-    runtime = CommandRuntime(command=f"review_{mode}", command_args=[target])
-
-    handler = commands.run_file_review if mode == "file" else commands.run_dir_review
-    handler(engine, target, args, runtime)
+    COMMANDS[f"review_{mode}"].invoke(engine, [target], args)
 
     assert len(calls) == 1
     assert calls[0][1:3] == (mode, str(selected))
@@ -502,7 +492,6 @@ def test_review_commands_reject_missing_input(tmp_path, handler):
             SimpleNamespace(codebase_path=str(tmp_path)),
             target,
             SimpleNamespace(quiet=True),
-            CommandRuntime(command="review", command_args=[target]),
         )
 
 
@@ -642,26 +631,29 @@ def test_run_update_uses_indexing_domain_surface(tmp_path):
     engine = SimpleNamespace(indexing=_IndexingDomain())
     args = SimpleNamespace(quiet=True)
 
-    commands.run_update(
-        engine,
-        str(patch_file),
-        args,
-        CommandRuntime(
-            command="update",
-            command_args=[str(patch_file)],
-        ),
-    )
+    COMMANDS["update"].invoke(engine, [str(patch_file)], args)
 
     assert captured == ["diff --git a/a.py b/a.py"]
 
 
-def test_run_index_verbose_uses_indexing_domain_surface(monkeypatch):
+@pytest.mark.parametrize(
+    ("verbose", "count", "expected"),
+    [
+        (False, 2, ["index"]),
+        (True, 0, ["count", "index"]),
+        (True, 2, ["count", "prepare", "finalize"]),
+    ],
+)
+def test_run_index_uses_indexing_domain_surface(monkeypatch, verbose, count, expected):
     calls: list[str] = []
 
     class _IndexingDomain:
         def count_index_items(self):
             calls.append("count")
-            return 2
+            return count
+
+        def index_codebase(self):
+            calls.append("index")
 
         def index_prepare_nodes_iter(self):
             calls.append("prepare")
@@ -680,21 +672,24 @@ def test_run_index_verbose_uses_indexing_domain_surface(monkeypatch):
         commands, "with_timer", lambda _message, func, **_kwargs: func()
     )
 
-    commands.run_index(engine, verbose=True, quiet=True)
+    COMMANDS["index"].invoke(engine, [], SimpleNamespace(verbose=verbose, quiet=True))
 
-    assert calls == ["count", "prepare", "finalize"]
+    assert calls == expected
 
 
 @pytest.mark.parametrize("result_node", ["result", "external_result"])
-@pytest.mark.parametrize("triage_node", ["result", "external_result"])
+@pytest.mark.parametrize("file_triage", [True, False])
 def test_run_review_code_triggers_triage_when_global_flag_enabled(
-    monkeypatch, result_node, triage_node
+    monkeypatch, result_node, file_triage
 ):
     calls = []
     codegraph = object()
 
     class _Engine:
-        execution = _execution(review_formats=("sarif", "json", "html", "csv"))
+        execution = _execution(
+            review_formats=("sarif", "json", "html", "csv"), result_node=result_node
+        )
+        supports_file_triage = file_triage
 
         def execute_review(self, mode, **kwargs):
             calls.append((mode, kwargs))
@@ -716,11 +711,6 @@ def test_run_review_code_triggers_triage_when_global_flag_enabled(
             )
             return {"formats": ("sarif",), "sarif": payload}
 
-    engine = _Engine()
-    nodes = engine.execution._stages["review"].nodes
-    nodes[result_node] = nodes.pop("result")
-    nodes = engine.execution._stages["triage"].nodes
-    nodes[triage_node] = nodes.pop("result")
     args = SimpleNamespace(
         verbose=False,
         quiet=True,
@@ -728,19 +718,13 @@ def test_run_review_code_triggers_triage_when_global_flag_enabled(
         include_triaged=False,
         output_file=None,
     )
-    runtime = CommandRuntime(
-        command="review_code",
-        command_args=[],
-    )
 
     monkeypatch.setattr(cli_output, "save_output", lambda *_args, **_kwargs: None)
 
-    commands.run_review_code(engine, args, runtime)
+    commands.run_review_code(_Engine(), args)
 
     assert calls[0][0] == "code"
-    assert ("output_path" in calls[0][1]) == (
-        result_node == "result" and triage_node == "result"
-    )
+    assert ("output_path" in calls[0][1]) == (result_node == "result" and file_triage)
     assert calls[0][1]["target"] is None
     assert callable(calls[0][1]["callbacks"]["diagnostic_callback"])
     assert calls[1] == ("triage", None, codegraph)
@@ -771,11 +755,7 @@ def test_review_command_honors_explicit_format_in_addition_to_graph_formats(
 
     monkeypatch.setattr(cli_output, "save_output", capture_output)
 
-    commands.run_review_code(
-        _Engine(),
-        args,
-        CommandRuntime(command="review_code", command_args=[]),
-    )
+    commands.run_review_code(_Engine(), args)
 
     assert {Path(path).suffix for path in saved} == {".json", ".sarif"}
 
@@ -799,6 +779,7 @@ def test_run_review_code_preserves_review_output_when_triage_fails(
 
     class _Engine:
         execution = _execution(review_formats=("sarif", "json", "html", "csv"))
+        supports_file_triage = True
 
         def execute_review(self, _mode, **_kwargs):
             return {
@@ -819,7 +800,6 @@ def test_run_review_code_preserves_review_output_when_triage_fails(
         include_triaged=False,
         output_file=None,
     )
-    runtime = CommandRuntime(command="review_code", command_args=[])
 
     def save_output(*_args, **kwargs):
         saved.append(kwargs["sarif_payload"])
@@ -832,7 +812,7 @@ def test_run_review_code_preserves_review_output_when_triage_fails(
         save_failure if failure is None or save_failure is CancelledError else failure
     )
     with pytest.raises(expected_failure) as raised:
-        commands.run_review_code(_Engine(), args, runtime)
+        commands.run_review_code(_Engine(), args)
 
     assert saved == [{"version": "2.1.0", "runs": [{"results": []}]}]
     if failure is not None and save_failure is OSError:
@@ -893,6 +873,7 @@ def test_review_command_exports_available_outputs_before_raising(
     class Engine:
         codebase_path = str(tmp_path)
         execution = _execution(review_formats=("json",))
+        supports_file_triage = True
 
         def execute_review(self, _mode, **_kwargs):
             if failed_stage == "review":
@@ -913,9 +894,7 @@ def test_review_command_exports_available_outputs_before_raising(
         output_file=[str(output), str(sarif_output)],
     )
     with pytest.raises(type(error)) as raised:
-        commands.run_review_code(
-            Engine(), args, CommandRuntime(command="review_code", command_args=[])
-        )
+        commands.run_review_code(Engine(), args)
     assert raised.value is error
     if missing_output == "findings":
         assert output.read_text() == "previous findings"
