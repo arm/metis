@@ -4,6 +4,7 @@
 import hashlib
 import importlib.metadata
 from concurrent.futures import CancelledError
+from contextlib import ExitStack
 from contextlib import nullcontext
 from datetime import datetime
 from importlib.resources import files
@@ -22,6 +23,8 @@ from metis.json_io import load_json_object_file
 from metis.engine.stages.triage.storage import TriageStore
 from metis.sarif.triage import apply_triage_annotations
 
+from .console import pretty_print_reviews
+from .console import print_console
 from .exporters import export_csv
 from .exporters import export_html
 from .exporters import export_sarif
@@ -101,10 +104,7 @@ def output_files_for_formats(
 ) -> list[str]:
     configured = tuple(dict.fromkeys(formats))
     provided = list(output_files or ())
-    if provided:
-        base = Path(provided[0])
-    else:
-        base = generated_results_base(command)
+    base = Path(provided[0]) if provided else generated_results_base(command)
 
     selected = [] if generated_output else provided
     selected_paths = {output_path_identity(path) for path in selected}
@@ -113,12 +113,13 @@ def output_files_for_formats(
     reserved = {output_path_identity(path) for path in reserved_paths or set()}
     if selected_paths & reserved:
         raise ValueError("Output paths for graph stages must be distinct")
+    selected_formats = set()
     for path in selected:
         format_name = output_format(path)
         if format_name not in configured:
             raise ValueError(f"Execution graph did not request {format_name} output")
+        selected_formats.add(format_name)
 
-    selected_formats = {output_format(path) for path in selected}
     for format_name in configured:
         if format_name in selected_formats:
             continue
@@ -159,8 +160,6 @@ def graph_output_files(
     partial=False,
     generated_bases=None,
 ):
-    from .utils import print_console
-
     review = outputs.get("review", {})
     triage_result = outputs.get("triage", {})
     findings = review.get("findings", review.get("json_path"))
@@ -170,13 +169,15 @@ def graph_output_files(
     triage_sarif = triage_result.get(
         "sarif", triage_result.get("sarif_path", triage_result.get("json_path"))
     )
+
+    def review_available(name):
+        return (review_sarif if name == "sarif" else findings) is not None
+
     review_formats = tuple(review.get("formats", ()))
     triage_formats = tuple(triage_result.get("formats", ()))
     if partial:
         review_formats = tuple(
-            name
-            for name in review_formats
-            if (review_sarif is not None if name == "sarif" else findings is not None)
+            name for name in review_formats if review_available(name)
         )
         if triage_sarif is None:
             triage_formats = ()
@@ -202,7 +203,7 @@ def graph_output_files(
             raise ValueError("Output paths for graph stages must be distinct")
     review_files: list[str] = []
     triage_files: list[str] = []
-    explicit_files = (output_files or ()) if explicit_output else ()
+    explicit_files = output_files if explicit_output else ()
     for path in explicit_files:
         format_name = output_format(path)
         if format_name in triage_formats:
@@ -212,9 +213,7 @@ def graph_output_files(
         elif triage_sarif is not None:
             triage_formats = (*triage_formats, format_name)
             triage_files.append(path)
-        elif (
-            review_sarif is not None if format_name == "sarif" else findings is not None
-        ):
+        elif review_available(format_name):
             review_formats = (*review_formats, format_name)
             review_files.append(path)
         elif partial:
@@ -228,9 +227,7 @@ def graph_output_files(
 
     if triage_formats and triage_sarif is None:
         raise ValueError("Execution graph did not produce triage results")
-    if ("sarif" in review_formats and review_sarif is None) or (
-        any(name != "sarif" for name in review_formats) and findings is None
-    ):
+    if not all(review_available(name) for name in review_formats):
         raise ValueError("Execution graph did not produce review results")
     stage_files = {"review": review_files, "triage": triage_files}
     for stage, formats, filename, other in (
@@ -275,9 +272,6 @@ def save_graph_outputs(
     pending_error=None,
     command="graph",
 ):
-    from .utils import pretty_print_reviews
-    from .utils import print_console
-
     try:
         review = outputs.get("review", {})
         if command == "review":
@@ -369,88 +363,62 @@ def save_output(
     if not output_files:
         return
 
-    from .utils import print_console
-
-    if isinstance(output_files, (str, Path)):
-        files = [output_files]
-    else:
-        files = list(output_files)
-    json_payload = (
-        apply_triage_annotations(data, sarif_payload)
-        if sarif_payload is not None
-        else data
+    files = (
+        [output_files] if isinstance(output_files, (str, Path)) else list(output_files)
     )
-    sarif_payload_local = sarif_payload
+    json_payload = apply_triage_annotations(data, sarif_payload)
     source_path = json_path if json_path is not None else sarif_path
 
-    snapshot = None
-    try:
+    def report_data():
+        return (
+            load_json_object_file(source_path)
+            if source_path is not None
+            else json_payload
+        )
+
+    with ExitStack() as stack:
+        snapshot = None
         for file_entry in files:
             output_path = Path(file_entry)
             format_name = output_format(output_path)
-
             with (
                 generated_artifact_publication(codebase_path, output_path)
                 if source_path is None or format_name in {"html", "csv"}
                 else nullcontext()
             ):
-                if source_path is not None:
-                    if format_name == "html":
-                        report_path = export_html(
-                            load_json_object_file(source_path),
-                            output_path,
-                            REPORT_TEMPLATE,
-                            METIS_VERSION,
-                        )
-                    elif format_name == "csv":
-                        report_path = export_csv(
-                            load_json_object_file(source_path), output_path
-                        )
-                    elif json_path is not None and format_name == "sarif":
-                        with TriageStore(
-                            json_path, codebase_path=codebase_path
-                        ) as store:
-                            store.publish(
-                                output_path,
-                                read_source=read_source,
-                            )
-                    elif Path(source_path).absolute() != output_path.absolute():
-                        if snapshot is None:
-                            snapshot = JsonSnapshot(source_path)
-                        snapshot.write(
-                            output_path,
-                            publication=generated_artifact_publication(
-                                codebase_path, output_path
-                            ),
-                        )
-                    else:
-                        with generated_artifact_publication(codebase_path, output_path):
-                            pass
-                    report_path = output_path
-                elif format_name == "html":
-                    report_path = export_html(
-                        json_payload, output_path, REPORT_TEMPLATE, METIS_VERSION
-                    )
-                elif format_name == "sarif":
-                    report_path, sarif_payload_local = export_sarif(
-                        data, output_path, sarif_payload_local
+                if format_name == "html":
+                    export_html(
+                        report_data(), output_path, REPORT_TEMPLATE, METIS_VERSION
                     )
                 elif format_name == "csv":
-                    report_path = export_csv(json_payload, output_path)
+                    export_csv(report_data(), output_path)
+                elif json_path is not None and format_name == "sarif":
+                    with TriageStore(json_path, codebase_path=codebase_path) as store:
+                        store.publish(output_path, read_source=read_source)
+                elif source_path is not None:
+                    publication = generated_artifact_publication(
+                        codebase_path, output_path
+                    )
+                    if Path(source_path).absolute() == output_path.absolute():
+                        # The engine already wrote this destination. Register it without copying.
+                        with publication:
+                            pass
+                    else:
+                        if snapshot is None:
+                            snapshot = stack.enter_context(JsonSnapshot(source_path))
+                        snapshot.write(output_path, publication=publication)
+                elif format_name == "sarif":
+                    _, sarif_payload = export_sarif(data, output_path, sarif_payload)
                 else:
                     output_path.parent.mkdir(parents=True, exist_ok=True)
                     write_json_atomic(output_path, json_payload, indent=4)
-                    report_path = output_path
-                _record_output_artifact(report_path, format_name)
+                _record_output_artifact(output_path, format_name)
                 label = (
                     "Results"
                     if format_name == "json"
                     else f"{format_name.upper()} report"
                 )
                 print_console(
-                    f"[blue]{label} saved to {escape(str(report_path))}[/blue]",
+                    f"[blue]{label} saved to {escape(str(output_path))}[/blue]",
                     quiet,
                 )
-    finally:
-        if snapshot is not None:
-            snapshot.close()

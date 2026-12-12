@@ -1,20 +1,23 @@
 # SPDX-FileCopyrightText: Copyright 2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+import sys
 from concurrent.futures import CancelledError
 from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
-import json
-import sys
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock
+from unittest.mock import call
 
 import pytest
 
-from metis.cli import entry
-from metis.cli import output as cli_output
 from metis.cli import command_registry
+from metis.cli import output as cli_output
+from metis.cli import session
+from metis.cli import utils
+from metis.cli.entry import main
 from metis.engine import ExecutionGraphError
 from metis.engine.execution import ExecutionDiagnostic
 from metis.engine.execution import ExecutionResult
@@ -28,28 +31,20 @@ def _execution(configuration):
     )
 
 
-def test_execute_command_allows_interactive_triage_command_with_global_triage_flag(
-    monkeypatch,
-):
-    args = SimpleNamespace(
-        quiet=True,
-        triage=True,
-        output_file=None,
-        codebase_path="src/metis",
-        include_triaged=False,
-    )
-    calls = []
+@pytest.mark.parametrize(
+    ("command", "arguments"), [("triage", ["findings.sarif"]), ("ask", ["hi"])]
+)
+def test_interactive_command_with_global_triage_flag(monkeypatch, command, arguments):
+    args = SimpleNamespace(quiet=True, triage=True, output_file=None)
     engine = SimpleNamespace(
         usage_command=lambda *_args, **_kwargs: nullcontext("command"),
         finalize_usage_command=lambda _command: {
-            "display_name": "triage",
+            "display_name": command,
             "summary": {},
             "cumulative": {},
         },
     )
-    monkeypatch.setattr(entry, "determine_output_file", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(entry, "print_console", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(entry, "print_usage_summary", lambda *_args, **_kwargs: None)
+    calls = []
     monkeypatch.setattr(
         command_registry.CommandSpec,
         "invoke",
@@ -57,45 +52,8 @@ def test_execute_command_allows_interactive_triage_command_with_global_triage_fl
             (runtime.command, cmd_args)
         ),
     )
-
-    result = entry.execute_command(engine, "triage", ["findings.sarif"], args)
-
-    assert result is None
-    assert calls == [("triage", ["findings.sarif"])]
-
-
-def test_execute_command_allows_interactive_ask_with_global_triage_flag(monkeypatch):
-    args = SimpleNamespace(
-        quiet=True,
-        triage=True,
-        output_file=None,
-        codebase_path="src/metis",
-    )
-    calls = []
-    engine = SimpleNamespace(
-        usage_command=lambda *_args, **_kwargs: nullcontext("command"),
-        finalize_usage_command=lambda _command: {
-            "display_name": "ask",
-            "summary": {},
-            "cumulative": {},
-        },
-    )
-
-    monkeypatch.setattr(entry, "determine_output_file", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(entry, "print_console", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(entry, "print_usage_summary", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        command_registry.CommandSpec,
-        "invoke",
-        lambda self, engine, cmd_args, args, runtime: calls.append(
-            (runtime.command, cmd_args)
-        ),
-    )
-
-    result = entry.execute_command(engine, "ask", ["hi"], args)
-
-    assert result is None
-    assert calls == [("ask", ["hi"])]
+    assert session.execute_command(engine, command, arguments, args) is None
+    assert calls == [(command, arguments)]
 
 
 def test_interactive_output_override_does_not_replace_global_output(monkeypatch):
@@ -106,16 +64,22 @@ def test_interactive_output_override_does_not_replace_global_output(monkeypatch)
         command_registry.CommandSpec,
         "invoke",
         lambda self, engine, cmd_args, command_args, runtime: outputs.append(
-            command_args.output_file
+            (cmd_args, command_args.output_file)
         ),
     )
 
-    entry.execute_command(
-        engine, "review_file", ["source.py", "--output-file", "override.json"], args
+    session.execute_command(
+        engine,
+        "review_file",
+        ["--output-file", "override.json", "source.py", "--output-file", "out.csv"],
+        args,
     )
-    entry.execute_command(engine, "review_file", ["source.py"], args)
+    session.execute_command(engine, "review_file", ["source.py"], args)
 
-    assert outputs == [["override.json"], ["global.json"]]
+    assert outputs == [
+        (["source.py"], ["override.json", "out.csv"]),
+        (["source.py"], ["global.json"]),
+    ]
     assert args.output_file == ["global.json"]
 
 
@@ -127,17 +91,17 @@ def test_interactive_loop_parses_quoted_paths_and_recovers_from_bad_quotes(monke
             "exit",
         ]
     )
-    monkeypatch.setattr(entry, "prompt", lambda *_args, **_kwargs: next(inputs))
-    monkeypatch.setattr(entry, "PG_SUPPORTED", False)
+    monkeypatch.setattr(session, "prompt", lambda *_args, **_kwargs: next(inputs))
+    monkeypatch.setattr(utils, "PG_SUPPORTED", False)
     calls = []
 
     def execute(engine, cmd, cmd_args, args):
         calls.append((cmd, cmd_args))
-        return entry.EXIT_REQUESTED if cmd == "exit" else None
+        return session.EXIT_REQUESTED if cmd == "exit" else None
 
-    monkeypatch.setattr(entry, "execute_command", execute)
+    monkeypatch.setattr(session, "execute_command", execute)
 
-    assert entry.run_interactive_loop(None, SimpleNamespace(quiet=True), None)
+    assert session.run_interactive_loop(None, SimpleNamespace(quiet=True), None)
     assert calls == [
         ("review_file", ["source file.py", "--output-file", "report file.json"]),
         ("exit", []),
@@ -154,8 +118,8 @@ def test_execute_graph_forwards_progress_and_finishes_reporter(
     reporter = Mock()
     build_progress = Mock(return_value=nullcontext(progress))
     build_reporter = Mock(return_value=reporter)
-    monkeypatch.setattr(entry, "build_standard_progress", build_progress)
-    monkeypatch.setattr(entry, "ExecutionGraphProgressReporter", build_reporter)
+    monkeypatch.setattr(session, "build_standard_progress", build_progress)
+    monkeypatch.setattr(session, "ExecutionGraphProgressReporter", build_reporter)
     callbacks = {"diagnostic_callback": object()}
     events = [
         {"event": "stage_start", "stage": "review"},
@@ -200,12 +164,12 @@ def test_execute_graph_forwards_progress_and_finishes_reporter(
     )
     if failure:
         with pytest.raises(RuntimeError, match="graph failed"):
-            entry._execute_graph_with_progress(
+            session._execute_graph_with_progress(
                 engine, args, callbacks, export_directory=tmp_path
             )
     else:
         assert (
-            entry._execute_graph_with_progress(
+            session._execute_graph_with_progress(
                 engine, args, callbacks, export_directory=tmp_path
             )
             is result
@@ -229,9 +193,9 @@ def test_main_version_does_not_require_runtime_config(monkeypatch, capsys):
         raise AssertionError("runtime config should not be loaded for --version")
 
     monkeypatch.setattr(sys, "argv", ["metis", "--version"])
-    monkeypatch.setattr(entry, "load_runtime_config", fail_load_runtime_config)
+    monkeypatch.setattr(session, "load_runtime_config", fail_load_runtime_config)
 
-    entry.main()
+    main()
 
     assert "Metis" in capsys.readouterr().out
 
@@ -244,7 +208,7 @@ def test_main_rejects_removed_command_mode_flags(monkeypatch, removed_args, caps
     monkeypatch.setattr(sys, "argv", ["metis", *removed_args])
 
     with pytest.raises(SystemExit, match="2"):
-        entry.main()
+        main()
 
     assert "unrecognized arguments" in capsys.readouterr().err
 
@@ -267,10 +231,10 @@ def test_main_rejects_a_missing_codebase_before_creating_outputs(
             "metis.log",
         ],
     )
-    monkeypatch.setattr(entry, "load_runtime_config", fail_runtime)
+    monkeypatch.setattr(session, "load_runtime_config", fail_runtime)
 
     with pytest.raises(SystemExit, match="1"):
-        entry.main()
+        main()
 
     assert "Directory not found: missing" in capsys.readouterr().out
     assert not (tmp_path / "metis.log").exists()
@@ -434,35 +398,36 @@ def test_default_graph_failure_exits_cleanly(monkeypatch, save_failure, failure)
     engine = SimpleNamespace(
         execute_graph=execute_graph,
         execution=_execution(
-            entry.ExecutionConfiguration.model_validate(entry.load_execution_config())
+            session.ExecutionConfiguration.model_validate(
+                session.load_execution_config()
+            )
         ),
     )
     monkeypatch.setattr(sys, "argv", ["metis"])
     monkeypatch.setattr(
-        entry,
+        session,
         "load_runtime_config",
         lambda **_kwargs: {
             "review_checkpoints_enabled": False,
         },
     )
-    monkeypatch.setattr(entry, "build_engine", lambda *_args: (engine, None))
-    monkeypatch.setattr(entry, "determine_output_file", lambda *_args: None)
+    monkeypatch.setattr(session, "build_engine", lambda *_args: (engine, None))
+    monkeypatch.setattr(session, "determine_output_file", lambda *_args: None)
     monkeypatch.setattr(cli_output, "save_output", save_output)
     monkeypatch.setattr(
-        entry,
-        "print_console",
+        utils.console,
+        "print",
         lambda message, *_args, **_kwargs: calls.append(message),
     )
-    monkeypatch.setattr("metis.cli.utils.print_console", entry.print_console)
     monkeypatch.setattr(
-        entry,
+        session,
         "finalize_cli_session_and_close",
         lambda *_args: calls.append("closed"),
     )
 
     cancelled = failure == "cancelled" or isinstance(save_failure, CancelledError)
     with pytest.raises(CancelledError if cancelled else SystemExit) as caught:
-        entry.main()
+        main()
 
     assert calls[-1] == "closed"
     if failure == "cancelled":
@@ -535,37 +500,37 @@ def test_build_engine_defers_embedding_model_construction(
         "similarity_top_k": 3,
         "response_mode": "compact",
     }
-    runtime["execution_config"] = entry.load_execution_config()
+    runtime["execution_config"] = session.load_execution_config()
     if with_index:
         runtime["execution_config"]["stages"]["initialize"]["nodes"]["index"] = {
             "capabilities": ["index"]
         }
     original = deepcopy(runtime)
     selected = []
-    selected_capabilities = entry.ExecutionConfiguration.selected_capabilities
+    selected_capabilities = session.ExecutionConfiguration.selected_capabilities
 
     def select(configuration):
         selected.append(configuration)
         return selected_capabilities(configuration)
 
-    monkeypatch.setattr(entry.ExecutionConfiguration, "selected_capabilities", select)
+    monkeypatch.setattr(session.ExecutionConfiguration, "selected_capabilities", select)
     monkeypatch.setenv("OPENAI_EMBEDDING_KEY", "embedding-key")
 
-    monkeypatch.setattr(entry, "get_chat_provider", lambda _name: ChatProvider)
+    monkeypatch.setattr(session, "get_chat_provider", lambda _name: ChatProvider)
     monkeypatch.setattr(
-        entry, "get_embedding_provider", lambda _name: EmbeddingProvider
+        session, "get_embedding_provider", lambda _name: EmbeddingProvider
     )
     monkeypatch.setenv("OPENAI_API_KEY", "embedding-key")
-    monkeypatch.setattr(entry, "build_chroma_backend", build_backend)
-    monkeypatch.setattr(entry, "MetisEngine", DummyEngine)
+    monkeypatch.setattr(session, "build_chroma_backend", build_backend)
+    monkeypatch.setattr(session, "MetisEngine", DummyEngine)
 
-    _engine, _backend = entry.build_engine(args, runtime)
+    _engine, _backend = session.build_engine(args, runtime)
 
     assert captured["embed_model_code"] is None
     assert captured["embed_model_docs"] is None
     assert runtime == original
     assert captured["engine_kwargs"]["execution_config"] is selected[0]
-    assert isinstance(selected[0], entry.ExecutionConfiguration)
+    assert isinstance(selected[0], session.ExecutionConfiguration)
     assert (
         isinstance(captured["engine_kwargs"]["embedding_provider"], EmbeddingProvider)
         is with_index
@@ -612,7 +577,7 @@ def test_graph_cli_plans_and_projects_from_engine_configuration(
 ):
     sarif = {"version": "2.1.0", "runs": []}
     findings = {"reviews": [], "marker": "original review"}
-    configured = entry.load_execution_config()
+    configured = session.load_execution_config()
     configured["inputs"]["sarif"] = sarif
     configured["stages"]["triage"]["inputs"]["sarif"] = (
         "review.sarif" if triage_from_review else "$inputs.sarif"
@@ -623,7 +588,7 @@ def test_graph_cli_plans_and_projects_from_engine_configuration(
         node.update(filename=str(tmp_path / name), formats=["json", "sarif"])
         outputs[name] = {**node, "sarif": sarif}
     outputs["review"]["findings"] = findings
-    configuration = entry.ExecutionConfiguration.model_validate(configured)
+    configuration = session.ExecutionConfiguration.model_validate(configured)
     stale = deepcopy(configured)
     stale["stages"]["triage"]["inputs"]["sarif"] = (
         "$inputs.sarif" if triage_from_review else "review.sarif"
@@ -646,10 +611,10 @@ def test_graph_cli_plans_and_projects_from_engine_configuration(
     )
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(sys, "argv", ["metis", "--quiet"])
-    monkeypatch.setattr(entry, "load_runtime_config", lambda **_kwargs: runtime)
-    monkeypatch.setattr(entry, "build_engine", lambda *_args: (engine, None))
+    monkeypatch.setattr(session, "load_runtime_config", lambda **_kwargs: runtime)
+    monkeypatch.setattr(session, "build_engine", lambda *_args: (engine, None))
 
-    entry.main()
+    main()
 
     assert runtime == original
     assert json.loads((tmp_path / "review.json").read_text()) == findings
@@ -666,10 +631,10 @@ def test_build_engine_rejects_invalid_execution_before_constructing_resources(
     monkeypatch,
 ):
     unexpected = Mock(side_effect=AssertionError("constructed a resource"))
-    monkeypatch.setattr(entry, "get_chat_provider", lambda _name: unexpected)
-    monkeypatch.setattr(entry, "get_embedding_provider", unexpected)
-    monkeypatch.setattr(entry, "UsageRuntime", unexpected)
-    monkeypatch.setattr(entry, "build_chroma_backend", unexpected)
+    monkeypatch.setattr(session, "get_chat_provider", lambda _name: unexpected)
+    monkeypatch.setattr(session, "get_embedding_provider", unexpected)
+    monkeypatch.setattr(session, "UsageRuntime", unexpected)
+    monkeypatch.setattr(session, "build_chroma_backend", unexpected)
     runtime = {
         "llm_provider_name": "inert",
         "llm_provider": {},
@@ -678,7 +643,7 @@ def test_build_engine_rejects_invalid_execution_before_constructing_resources(
     original = deepcopy(runtime)
 
     with pytest.raises(ValueError, match="must contain a stage"):
-        entry.build_engine(None, runtime)
+        session.build_engine(None, runtime)
 
     unexpected.assert_not_called()
     assert runtime == original
@@ -706,10 +671,10 @@ def test_invalid_interactive_arguments_do_not_invoke_or_create_outputs(
     invoke = Mock()
     engine = Mock()
     monkeypatch.setattr(command_registry.CommandSpec, "invoke", invoke)
-    result = entry.execute_command(
+    result = session.execute_command(
         engine, command, arguments, SimpleNamespace(quiet=True, output_file=None)
     )
-    assert result is not entry.EXIT_REQUESTED
+    assert result is not session.EXIT_REQUESTED
     invoke.assert_not_called()
     engine.usage_command.assert_not_called()
     assert not (tmp_path / "results").exists()
@@ -728,7 +693,7 @@ def test_interactive_output_option_requires_a_value(monkeypatch, tmp_path, argum
     invoke = Mock()
     monkeypatch.setattr(command_registry.CommandSpec, "invoke", invoke)
     with pytest.raises(ValueError, match="--output-file requires a filename"):
-        entry.execute_command(
+        session.execute_command(
             Mock(),
             "review_file",
             arguments,
@@ -751,11 +716,11 @@ def test_build_engine_validates_embedding_before_provider_construction(
     def unexpected_provider(_config):
         pytest.fail("invalid embedding settings constructed a chat provider")
 
-    monkeypatch.setattr(entry, "get_chat_provider", lambda _name: unexpected_provider)
-    execution = entry.load_execution_config()
+    monkeypatch.setattr(session, "get_chat_provider", lambda _name: unexpected_provider)
+    execution = session.load_execution_config()
     execution["stages"]["initialize"]["nodes"]["index"] = {"capabilities": ["index"]}
     with pytest.raises(ValueError):
-        entry.build_engine(
+        session.build_engine(
             None,
             {
                 "llm_provider_name": "inert",
@@ -783,16 +748,16 @@ def test_postgres_prompt_checks_index_only_for_index_commands(
         ]
     )
     calls = []
-    monkeypatch.setattr(entry, "PG_SUPPORTED", True)
-    monkeypatch.setattr(entry, "PGVectorStoreImpl", type(backend), raising=False)
-    monkeypatch.setattr(entry, "prompt", lambda *a, **kw: next(inputs))
+    monkeypatch.setattr(utils, "PG_SUPPORTED", True)
+    monkeypatch.setattr(utils, "PGVectorStoreImpl", type(backend), raising=False)
+    monkeypatch.setattr(session, "prompt", lambda *a, **kw: next(inputs))
 
     def execute(engine, command, command_args, args):
         calls.append(command)
-        return entry.EXIT_REQUESTED if command == "exit" else None
+        return session.EXIT_REQUESTED if command == "exit" else None
 
-    monkeypatch.setattr(entry, "execute_command", execute)
-    entry.run_interactive_loop(None, SimpleNamespace(quiet=True), backend)
+    monkeypatch.setattr(session, "execute_command", execute)
+    session.run_interactive_loop(None, SimpleNamespace(quiet=True), backend)
     assert calls == [
         "review_code",
         "review_file",
@@ -810,9 +775,9 @@ def test_main_reports_codebase_io_errors_without_setup(monkeypatch, capsys):
     def inaccessible(path):
         raise PermissionError("codebase access denied")
 
-    monkeypatch.setattr(entry, "check_dir_exists", inaccessible)
+    monkeypatch.setattr(session, "check_dir_exists", inaccessible)
     with pytest.raises(SystemExit, match="1"):
-        entry.main()
+        main()
     assert "codebase access denied" in capsys.readouterr().out
 
 
@@ -825,9 +790,9 @@ def test_farewell_failure_cannot_skip_engine_close(monkeypatch, failure):
     def fail_print(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr(entry, "print_console", fail_print)
+    monkeypatch.setattr(session, "print_console", fail_print)
     with pytest.raises(type(failure)) as caught:
-        entry.finalize_cli_session_and_close(
+        session.finalize_cli_session_and_close(
             engine, SimpleNamespace(quiet=False), "Goodbye"
         )
     assert caught.value is failure

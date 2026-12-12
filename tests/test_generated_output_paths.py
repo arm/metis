@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from metis.cli import entry
+from metis.cli import session
 from metis.cli import output as cli_output
 from metis.cli import utils
 from metis.engine.external_stages import service as external_service
@@ -29,7 +29,7 @@ def test_generated_cli_paths_preserve_successive_outputs(monkeypatch, tmp_path, 
     for iteration in range(2):
         if kind == "command":
             args = SimpleNamespace(output_file=None)
-            entry.determine_output_file("ask", args, [])
+            session.determine_output_file("ask", args, [])
             paths = args.output_file
         else:
             paths = utils.output_files_for_formats(
@@ -72,7 +72,7 @@ def test_explicit_output_paths_retain_replacement_behavior(monkeypatch, tmp_path
     monkeypatch.chdir(tmp_path)
     for iteration in range(2):
         args = SimpleNamespace(output_file=["explicit.json"])
-        entry.determine_output_file("ask", args, [])
+        session.determine_output_file("ask", args, [])
         assert args.output_file == ["explicit.json"]
         paths = utils.output_files_for_formats(
             args.output_file, ("json",), command="review"

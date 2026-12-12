@@ -15,6 +15,7 @@ from typing import cast
 
 import yaml
 
+from metis.chat_model_options import merge_chat_model_kwargs
 from metis.memory.configuration import MemoryCapabilityConfiguration
 from metis.providers.config import build_provider_config
 from metis.providers.registry import get_chat_provider
@@ -111,10 +112,7 @@ def _deep_merge(
 
 def load_runtime_config(config_path=None, enable_psql=False):
     cfg = _required_mapping(load_metis_config(config_path), section="configuration")
-    runtime = normalize_engine_config(
-        cfg,
-        engine_defaults=_packaged_engine_config(),
-    )
+    runtime = normalize_engine_config(cfg, engine_defaults=_packaged_engine_config())
     if enable_psql:
         db_cfg = cfg.get("psql_database", {})
         provider = db_cfg.get("provider", "config")
@@ -139,22 +137,17 @@ def load_runtime_config(config_path=None, enable_psql=False):
             pg_db_name=secrets.get("database_name"),
         )
 
-    llm_cfg = cfg.get("llm_provider", {})
-    llm_provider_name = str(llm_cfg.get("name", "")).lower()
-    llm_provider_config = build_provider_config(
-        provider_name=llm_provider_name,
-        provider_cls=_get_provider_cls(llm_provider_name, "llm_provider"),
-        raw_config=llm_cfg,
-        section="llm_provider",
+    name, provider_config = _provider_config(
+        cfg.get("llm_provider", {}), "llm_provider"
     )
-    runtime["llm_provider_name"] = llm_provider_name
-    model = llm_provider_config.get("model", "")
-    runtime["model"] = model
-    runtime["llama_query_model"] = str(cfg.get("query", {}).get("model") or model or "")
-    llm_provider_config["max_retries"] = runtime["llm_max_retries"]
-    runtime["llm_provider"] = llm_provider_config
-    runtime["embedding_provider_raw_config"] = (
-        dict(cfg.get("embedding_provider", {})) or None
+    provider_config["max_retries"] = runtime["llm_max_retries"]
+    model = provider_config.get("model", "")
+    runtime.update(
+        llm_provider_name=name,
+        model=model,
+        llama_query_model=str(cfg.get("query", {}).get("model") or model or ""),
+        llm_provider=provider_config,
+        embedding_provider_raw_config=dict(cfg.get("embedding_provider", {})) or None,
     )
     plugin_config = load_plugin_config()
     if cfg.get("language_plugins"):
@@ -175,92 +168,24 @@ def normalize_engine_config(
     extension settings are preserved and may contain secrets; this is not a
     redactor or a complete provider validator.
     """
-    cfg = _required_mapping(
-        raw_config,
-        section="configuration",
-        allowed={
-            "metis_engine",
-            "llm_provider",
-            "embedding_provider",
-            "query",
-            "psql_database",
-            "memory",
-            "language_plugins",
-        },
-    )
-    for name in (
+    mapping_sections = (
         "llm_provider",
         "embedding_provider",
         "query",
         "psql_database",
         "language_plugins",
-    ):
+    )
+    cfg = _required_mapping(
+        raw_config,
+        section="configuration",
+        allowed={"metis_engine", "memory", *mapping_sections},
+    )
+    for name in mapping_sections:
         if name in cfg:
             _required_mapping(cfg[name], section=name)
-    engine_defaults = {"triage": {}, **engine_defaults}
-    configured_engine = _required_mapping(
-        cfg.get("metis_engine", {}),
-        section="metis_engine",
-        allowed=engine_defaults,
-    )
-    engine_cfg = {**engine_defaults, **configured_engine}
-    # Only shared settings inherit defaults; graphs and node-owned settings replace them.
-    for name in ("model_tools", "capabilities", "threat_model"):
-        value = configured_engine.get(name)
-        if isinstance(value, dict) and value:
-            engine_cfg[name] = _deep_merge(
-                engine_defaults[name], value, replace_empty=True
-            )
-    for name in (
-        "model_tools",
-        "capabilities",
-        "execution",
-        "codegraph",
-        "reachability",
-        "threat_model",
-        "triage",
-        "hnsw_kwargs",
-    ):
-        _required_mapping(engine_cfg[name], section=f"metis_engine.{name}")
-    hnsw_kwargs = engine_cfg["hnsw_kwargs"]
-    for name in ("hnsw_m", "hnsw_ef_construction", "hnsw_ef_search"):
-        if name in hnsw_kwargs:
-            _required_positive_int(
-                hnsw_kwargs, name, section="metis_engine.hnsw_kwargs"
-            )
-    engine_cfg.update(
-        normalize_shared_engine_settings(
-            engine_cfg, defaults=engine_defaults, section="metis_engine"
-        )
-    )
-    _required_positive_int(engine_cfg, "embed_dim", section="metis_engine")
-    _required_positive_int(
-        engine_cfg, "llm_max_retries", section="metis_engine", minimum=0
-    )
-    metisignore_file = engine_cfg["metisignore_file"]
-    if metisignore_file is not None and not isinstance(metisignore_file, str):
-        raise ValueError("metis_engine.metisignore_file must be a string or null")
-    query_cfg = _required_mapping(
-        cfg.get("query", {}),
-        section="query",
-        allowed={
-            "model",
-            "temperature",
-            "max_tokens",
-            "reasoning_effort",
-            "similarity_top_k",
-        },
-    )
-    temperature = query_cfg.get("temperature")
-    if temperature is not None and (
-        isinstance(temperature, bool)
-        or not isinstance(temperature, (int, float))
-        or not 0 <= temperature <= sys.float_info.max
-    ):
-        raise ValueError("query.temperature must be a finite non-negative number")
-    if query_cfg.get("max_tokens") is not None:
-        _required_positive_int(query_cfg, "max_tokens", section="query")
-    _required_positive_int(query_cfg, "similarity_top_k", section="query", default=5)
+
+    settings = _engine_settings(cfg.get("metis_engine", {}), engine_defaults)
+    query = _query_settings(cfg)
     db_cfg = _required_mapping(
         cfg.get("psql_database", {}),
         section="psql_database",
@@ -272,77 +197,140 @@ def normalize_engine_config(
             section="psql_database.credentials",
             allowed={"username", "password", "host", "port", "database_name"},
         )
-    # Model-tool settings retain their required defaults even for an empty mapping.
-    engine_cfg["model_tools"] = (
-        engine_cfg["model_tools"] or engine_defaults["model_tools"]
-    )
-    capability_settings = _capability_runtime_settings(engine_cfg)
-    threat_model_config = _threat_model_config(engine_cfg["threat_model"])
-    triage_options = _triage_options(engine_cfg["triage"])
-    execution_config = load_execution_config(engine_cfg["execution"])
+
+    capability_settings = _capability_runtime_settings(settings)
+    threat_model_config = _threat_model_config(settings["threat_model"])
+    triage_options = _triage_options(settings["triage"])
+    execution_config = load_execution_config(settings["execution"])
 
     # Engine imports this module, so resolve its schemas after module initialization.
     from metis.engine.nodes.codegraph.annotations import CodeGraphConfiguration
     from metis.engine.nodes.reachability.options import ReachabilityConfiguration
 
-    CodeGraphConfiguration.model_validate(engine_cfg["codegraph"])
-    ReachabilityConfiguration.model_validate(engine_cfg["reachability"])
+    CodeGraphConfiguration.model_validate(settings["codegraph"])
+    ReachabilityConfiguration.model_validate(settings["reachability"])
 
-    review_checkpoints_enabled = engine_cfg.get("review_checkpoints", True)
+    review_checkpoints_enabled = settings.get("review_checkpoints", True)
     if not isinstance(review_checkpoints_enabled, bool):
         raise ValueError("metis_engine.review_checkpoints must be a boolean")
-    memory_config = _memory_config(cfg.get("memory"))
+    memory = MemoryCapabilityConfiguration.model_validate(cfg.get("memory"))
 
-    runtime: dict[str, object] = {}
-
-    for name in (
-        "max_token_length",
-        "max_workers",
-        "max_active_nodes",
-        "max_concurrent_executions",
-        "embed_dim",
-        "doc_chunk_size",
-        "doc_chunk_overlap",
-    ):
-        runtime[name] = engine_cfg[name]
-    runtime["review_checkpoints_enabled"] = review_checkpoints_enabled
-    runtime["llm_max_retries"] = engine_cfg["llm_max_retries"]
-    runtime["hnsw_kwargs"] = engine_cfg["hnsw_kwargs"]
-    runtime["pgvector_use_halfvec"] = pgvector_use_halfvec_setting(
-        engine_cfg.get("pgvector_use_halfvec", "auto"),
-        runtime["embed_dim"],
-    )
-    for name in (
-        "metisignore_file",
-        "review_code_include_paths",
-        "review_code_exclude_paths",
-    ):
-        runtime[name] = engine_cfg[name]
-    runtime["capability_settings"] = capability_settings
-    runtime["memory"] = memory_config
-    runtime["threat_model_config"] = threat_model_config
-    runtime["triage_options"] = triage_options
-    runtime["execution_config"] = execution_config
-    runtime["codegraph_config"] = dict(engine_cfg["codegraph"])
-    runtime["reachability_config"] = dict(engine_cfg["reachability"])
-    max_tokens = query_cfg.get("max_tokens")
-    reasoning_effort = query_cfg.get("reasoning_effort") or cfg.get(
-        "llm_provider", {}
-    ).get("reasoning_effort")
-    chat_model_kwargs: dict[str, object] = {}
-    if temperature is not None:
-        runtime["llama_query_temperature"] = temperature
-        chat_model_kwargs["temperature"] = temperature
-    runtime["llama_query_max_tokens"] = max_tokens
-    runtime["llama_query_reasoning_effort"] = reasoning_effort
-    runtime["similarity_top_k"] = query_cfg.get("similarity_top_k", 5)
-    if max_tokens is not None:
-        chat_model_kwargs["max_tokens"] = max_tokens
-    if reasoning_effort:
-        chat_model_kwargs["reasoning_effort"] = reasoning_effort
-    runtime["chat_model_kwargs"] = chat_model_kwargs
-
+    runtime = {
+        "max_token_length": settings["max_token_length"],
+        "max_workers": settings["max_workers"],
+        "max_active_nodes": settings["max_active_nodes"],
+        "max_concurrent_executions": settings["max_concurrent_executions"],
+        "embed_dim": settings["embed_dim"],
+        "doc_chunk_size": settings["doc_chunk_size"],
+        "doc_chunk_overlap": settings["doc_chunk_overlap"],
+        "review_checkpoints_enabled": review_checkpoints_enabled,
+        "llm_max_retries": settings["llm_max_retries"],
+        "hnsw_kwargs": settings["hnsw_kwargs"],
+        "pgvector_use_halfvec": pgvector_use_halfvec_setting(
+            settings.get("pgvector_use_halfvec", "auto"), settings["embed_dim"]
+        ),
+        "metisignore_file": settings["metisignore_file"],
+        "review_code_include_paths": settings["review_code_include_paths"],
+        "review_code_exclude_paths": settings["review_code_exclude_paths"],
+        "capability_settings": capability_settings,
+        "memory": memory.model_dump(),
+        "threat_model_config": threat_model_config,
+        "triage_options": triage_options,
+        "execution_config": execution_config,
+        "codegraph_config": dict(settings["codegraph"]),
+        "reachability_config": dict(settings["reachability"]),
+        **query,
+    }
     return deepcopy(runtime)
+
+
+def _engine_settings(raw: object, defaults: Mapping[str, Any]) -> dict[str, Any]:
+    defaults = {"triage": {}, **defaults}
+    overrides = _required_mapping(
+        raw,
+        section="metis_engine",
+        allowed=defaults,
+    )
+    settings = {**defaults, **overrides}
+    # Only shared settings inherit defaults; graphs and node-owned settings replace them.
+    for name in ("model_tools", "capabilities", "threat_model"):
+        value = overrides.get(name)
+        if isinstance(value, dict) and value:
+            settings[name] = _deep_merge(defaults[name], value, replace_empty=True)
+    for name in (
+        "model_tools",
+        "capabilities",
+        "execution",
+        "codegraph",
+        "reachability",
+        "threat_model",
+        "triage",
+        "hnsw_kwargs",
+    ):
+        _required_mapping(settings[name], section=f"metis_engine.{name}")
+    hnsw_kwargs = settings["hnsw_kwargs"]
+    for name in ("hnsw_m", "hnsw_ef_construction", "hnsw_ef_search"):
+        if name in hnsw_kwargs:
+            _required_positive_int(
+                hnsw_kwargs, name, section="metis_engine.hnsw_kwargs"
+            )
+    settings = normalize_shared_engine_settings(
+        settings, defaults=defaults, section="metis_engine"
+    )
+    _required_positive_int(settings, "embed_dim", section="metis_engine")
+    _required_positive_int(
+        settings, "llm_max_retries", section="metis_engine", minimum=0
+    )
+    metisignore_file = settings["metisignore_file"]
+    if metisignore_file is not None and not isinstance(metisignore_file, str):
+        raise ValueError("metis_engine.metisignore_file must be a string or null")
+    # Model-tool settings retain their required defaults even for an empty mapping.
+    settings["model_tools"] = settings["model_tools"] or defaults["model_tools"]
+    return settings
+
+
+def _query_settings(cfg: dict[str, Any]) -> dict[str, object]:
+    query = _required_mapping(
+        cfg.get("query", {}),
+        section="query",
+        allowed={
+            "model",
+            "temperature",
+            "max_tokens",
+            "reasoning_effort",
+            "similarity_top_k",
+        },
+    )
+    temperature = query.get("temperature")
+    if temperature is not None and (
+        isinstance(temperature, bool)
+        or not isinstance(temperature, (int, float))
+        or not 0 <= temperature <= sys.float_info.max
+    ):
+        raise ValueError("query.temperature must be a finite non-negative number")
+    max_tokens = query.get("max_tokens")
+    if max_tokens is not None:
+        _required_positive_int(query, "max_tokens", section="query")
+    top_k = _required_positive_int(
+        query, "similarity_top_k", section="query", default=5
+    )
+    effort = query.get("reasoning_effort") or cfg.get("llm_provider", {}).get(
+        "reasoning_effort"
+    )
+
+    settings: dict[str, object] = {}
+    if temperature is not None:
+        settings["llama_query_temperature"] = temperature
+    settings.update(
+        llama_query_max_tokens=max_tokens,
+        llama_query_reasoning_effort=effort,
+        similarity_top_k=top_k,
+        chat_model_kwargs=merge_chat_model_kwargs(
+            {"temperature": temperature, "max_tokens": max_tokens},
+            reasoning_effort=effort or None,
+        ),
+    )
+    return settings
 
 
 def normalize_shared_engine_settings(
@@ -377,19 +365,20 @@ def build_embedding_provider_config(
     if not embedding_cfg:
         return None
 
-    provider_name = str(embedding_cfg.get("name", "")).lower()
-    section = "embedding_provider"
-    provider_cls = _get_provider_cls(
-        provider_name=provider_name,
+    name, config = _provider_config(embedding_cfg, "embedding_provider")
+    return {"name": name, **config}
+
+
+def _provider_config(
+    raw: Mapping[str, object], section: str
+) -> tuple[str, dict[str, object]]:
+    name = str(raw.get("name", "")).lower()
+    return name, build_provider_config(
+        provider_name=name,
+        provider_cls=_get_provider_cls(name, section),
+        raw_config=raw,
         section=section,
     )
-    config = build_provider_config(
-        provider_name=provider_name,
-        provider_cls=provider_cls,
-        raw_config=embedding_cfg,
-        section="embedding_provider",
-    )
-    return {"name": provider_name, **config}
 
 
 def _get_provider_cls(provider_name: str, section: str) -> type:
@@ -509,10 +498,6 @@ def pgvector_use_halfvec_setting(value: object, embed_dim: object) -> bool:
     except (TypeError, ValueError):
         return False
     return parsed_embed_dim > 2000
-
-
-def _memory_config(raw_config: object) -> dict[str, object]:
-    return MemoryCapabilityConfiguration.model_validate(raw_config).model_dump()
 
 
 def _threat_model_config(value: object) -> dict[str, object]:

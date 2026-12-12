@@ -3,27 +3,25 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Callable
+from typing import Literal
 
 from prompt_toolkit.completion import WordCompleter
 from rich.markup import escape
 
 from .command_runtime import CommandRuntime
-from .commands import (
-    run_ask,
-    run_dir_review,
-    run_file_review,
-    run_init,
-    run_index,
-    run_review,
-    run_review_code,
-    run_triage,
-    run_update,
-    show_help,
-    show_version,
-)
-from .utils import print_console
-
+from .commands import run_ask
+from .commands import run_dir_review
+from .commands import run_file_review
+from .commands import run_index
+from .commands import run_init
+from .commands import run_review
+from .commands import run_review_code
+from .commands import run_triage
+from .commands import run_update
+from .commands import show_help
+from .commands import show_version
+from .console import print_console
 
 InvocationMode = Literal["none", "path", "question", "index", "args", "meta"]
 
@@ -49,112 +47,59 @@ class CommandSpec:
 
     def validate(self, cmd: str, cmd_args: list[str], args) -> bool:
         if self.invocation_mode == "path" and len(cmd_args) != 1:
-            print_console(
-                f"[red]Error:[/red] Command '{escape(cmd)}' requires exactly one file path argument.",
-                args.quiet,
-            )
-            return False
-        if self.invocation_mode not in {"path", "question"} and cmd_args:
-            print_console(
-                f"[red]Error:[/red] Command '{escape(cmd)}' does not accept positional arguments.",
-                args.quiet,
-            )
-            return False
-        if self.invocation_mode == "question" and not any(
+            error = "requires exactly one file path argument."
+        elif self.invocation_mode == "question" and not any(
             arg.strip() for arg in cmd_args
         ):
-            print_console(
-                f"[red]Error:[/red] Command '{escape(cmd)}' requires a question.",
-                args.quiet,
-            )
-            return False
-        return True
+            error = "requires a question."
+        elif self.invocation_mode not in {"path", "question"} and cmd_args:
+            error = "does not accept positional arguments."
+        else:
+            return True
+        print_console(f"[red]Error:[/red] Command '{escape(cmd)}' {error}", args.quiet)
+        return False
 
     def invoke(
-        self,
-        engine,
-        cmd_args: list[str],
-        args,
-        runtime: CommandRuntime,
+        self, engine, cmd_args: list[str], args, runtime: CommandRuntime
     ) -> None:
         if self.handler is None:
             return
         if self.invocation_mode == "path":
             self.handler(engine, cmd_args[0], args, runtime)
-            return
-        if self.invocation_mode == "question":
+        elif self.invocation_mode == "question":
             self.handler(engine, " ".join(cmd_args), args, runtime)
-            return
-        if self.invocation_mode == "index":
+        elif self.invocation_mode == "index":
             self.handler(engine, args.verbose, args.quiet)
-            return
-        if self.invocation_mode == "args":
+        elif self.invocation_mode == "args":
             self.handler(engine, args, runtime)
-            return
-        if self.invocation_mode == "meta":
+        elif self.invocation_mode == "meta":
             self.handler(args)
-            return
-        self.handler()
+        else:
+            self.handler()
+
+
+def _tracked(handler: Callable[..., object], mode: InvocationMode) -> CommandSpec:
+    return CommandSpec(
+        handler,
+        tracked=True,
+        invocation_mode=mode,
+        include_target_in_display_name=mode == "path",
+        prepares_output_file=True,
+    )
 
 
 COMMANDS = {
-    "init": CommandSpec(
-        run_init,
-        tracked=True,
-        invocation_mode="args",
-        prepares_output_file=True,
-    ),
-    "index": CommandSpec(
-        run_index,
-        tracked=True,
-        invocation_mode="index",
-        prepares_output_file=True,
-    ),
-    "review_patch": CommandSpec(
-        run_review,
-        tracked=True,
-        invocation_mode="path",
-        include_target_in_display_name=True,
-        prepares_output_file=True,
-    ),
-    "review_code": CommandSpec(
-        run_review_code,
-        tracked=True,
-        invocation_mode="args",
-        prepares_output_file=True,
-    ),
+    "init": _tracked(run_init, "args"),
+    "index": _tracked(run_index, "index"),
+    "review_patch": _tracked(run_review, "path"),
+    "review_code": _tracked(run_review_code, "args"),
     "update": CommandSpec(
-        run_update,
-        invocation_mode="path",
-        prepares_output_file=True,
+        run_update, invocation_mode="path", prepares_output_file=True
     ),
-    "review_file": CommandSpec(
-        run_file_review,
-        tracked=True,
-        invocation_mode="path",
-        include_target_in_display_name=True,
-        prepares_output_file=True,
-    ),
-    "review_dir": CommandSpec(
-        run_dir_review,
-        tracked=True,
-        invocation_mode="path",
-        include_target_in_display_name=True,
-        prepares_output_file=True,
-    ),
-    "ask": CommandSpec(
-        run_ask,
-        tracked=True,
-        invocation_mode="question",
-        prepares_output_file=True,
-    ),
-    "triage": CommandSpec(
-        run_triage,
-        tracked=True,
-        invocation_mode="path",
-        include_target_in_display_name=True,
-        prepares_output_file=True,
-    ),
+    "review_file": _tracked(run_file_review, "path"),
+    "review_dir": _tracked(run_dir_review, "path"),
+    "ask": _tracked(run_ask, "question"),
+    "triage": _tracked(run_triage, "path"),
     "help": CommandSpec(show_help, invocation_mode="meta"),
     "version": CommandSpec(show_version, invocation_mode="meta"),
     "exit": CommandSpec(None),

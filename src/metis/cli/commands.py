@@ -2,44 +2,45 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-import functools
-from contextlib import nullcontext
-from importlib.metadata import version as package_version
+from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
 from rich.markup import escape
 
 from metis.engine.execution import ExecutionResult
 from metis.engine.nodes.builtins import streaming_stages
 from metis.json_io import load_json_object_file
 from metis.runtime_settings import TriageOptions
+from metis.sarif.triage import load_sarif_file
+from metis.sarif.writer import generate_sarif
+from metis.usage import usage_operation
+from metis.utils import read_file_content
+from metis.utils import resolve_path_within_root
+from metis.utils import safe_decode_unicode
+
 from .command_runtime import CommandRuntime
-from .output import save_graph_outputs
+from .console import print_console
+from .console import show_version as show_version
 from .output import graph_output_files
 from .output import output_format
+from .output import save_graph_outputs
 from .output import save_output
 from .output import streaming_output_files
 from .review_progress import ReviewCodeProgressReporter
-from metis.utils import read_file_content, safe_decode_unicode
-from metis.utils import resolve_path_within_root
-from metis.sarif.writer import generate_sarif
-from metis.sarif.triage import load_sarif_file
-from metis.usage import usage_operation
 from .triage_cli import run_triage_action
-from .utils import (
-    check_file_exists,
-    build_standard_progress,
-    execution_callbacks,
-    with_spinner,
-    with_timer,
-    iterate_with_progress,
-    count_index_items,
-    print_console,
-)
+from .utils import build_standard_progress
+from .utils import check_file_exists
+from .utils import count_index_items
+from .utils import execution_callbacks
+from .utils import iterate_with_progress
+from .utils import with_spinner
+from .utils import with_timer
 
 
 def _triage_options(args) -> TriageOptions | None:
-    if not bool(getattr(args, "include_triaged", False)):
+    if not getattr(args, "include_triaged", False):
         return None
     return TriageOptions(include_triaged=True)
 
@@ -78,21 +79,10 @@ Options:
     )
 
 
-def show_version(args=None):
-    version = package_version("metis")
-    print_console("Metis [green]" + version + "[/green]")
-
-
 def run_review(engine, patch_file, args, runtime: CommandRuntime):
     if not Path(patch_file).is_file():
         raise FileNotFoundError(f"Patch file not found: {patch_file}")
-    return _run_review_command(
-        engine,
-        "patch",
-        patch_file,
-        args,
-        "Reviewing patch...",
-    )
+    return _run_review_command(engine, "patch", patch_file, args, "Reviewing patch...")
 
 
 def _codebase_target(engine, relative):
@@ -101,15 +91,22 @@ def _codebase_target(engine, relative):
     return target
 
 
-def _partial_stage_outputs(exc, stage, keys):
+def _partial_stage_outputs(exc, stage, keys=()):
     """Return usable partial outputs for ``stage`` carried by ``exc``, else None."""
-    partial = getattr(exc, "result", None)
-    if not isinstance(partial, ExecutionResult):
+    result = getattr(exc, "result", None)
+    if not isinstance(result, ExecutionResult):
         return None
-    outputs = partial.outputs.get(stage)
-    if outputs is None or not any(outputs.get(name) is not None for name in keys):
-        return None
-    return outputs
+    outputs = result.outputs.get(stage)
+    if outputs is None or not keys:
+        return outputs
+    return outputs if any(outputs.get(name) is not None for name in keys) else None
+
+
+def _result_formats(node, output_files):
+    configured = getattr(node, "formats", None)
+    if configured:
+        return tuple(configured)
+    return tuple(dict.fromkeys(output_format(path) for path in output_files or ()))
 
 
 def run_file_review(engine, file_path, args, runtime: CommandRuntime):
@@ -117,11 +114,7 @@ def run_file_review(engine, file_path, args, runtime: CommandRuntime):
     if not Path(review_file_path).is_file():
         raise FileNotFoundError(f"Review file not found: {review_file_path}")
     return _run_review_command(
-        engine,
-        "file",
-        review_file_path,
-        args,
-        f"Reviewing file {file_path}...",
+        engine, "file", review_file_path, args, f"Reviewing file {file_path}..."
     )
 
 
@@ -130,22 +123,12 @@ def run_dir_review(engine, dir_path, args, runtime: CommandRuntime):
     if not Path(review_dir_path).is_dir():
         raise NotADirectoryError(f"Review directory not found: {review_dir_path}")
     return _run_review_command(
-        engine,
-        "dir",
-        review_dir_path,
-        args,
-        "Reviewing directory...",
+        engine, "dir", review_dir_path, args, "Reviewing directory..."
     )
 
 
 def run_review_code(engine, args, runtime: CommandRuntime):
-    return _run_review_command(
-        engine,
-        "code",
-        None,
-        args,
-        "Reviewing codebase...",
-    )
+    return _run_review_command(engine, "code", None, args, "Reviewing codebase...")
 
 
 def _run_review_command(engine, mode, target, args, spinner_text):
@@ -170,30 +153,20 @@ def _run_review_command(engine, mode, target, args, spinner_text):
                 raise
             pending_error = execution_error
         outputs = dict(outputs)
-        sarif_output = outputs.get("sarif")
         formats = tuple(outputs.get("formats", ()))
+        outputs.setdefault("sarif", None)
         if pending_error is None and getattr(args, "triage", False):
             try:
                 triage = _triage_review_output(engine, outputs, args)
             except BaseException as triage_error:
                 pending_error = triage_error
-                partial = getattr(triage_error, "result", None)
-                triage = (
-                    partial.outputs.get("triage", {})
-                    if isinstance(partial, ExecutionResult)
-                    else {}
-                )
+                triage = _partial_stage_outputs(triage_error, "triage")
             if triage:
-                sarif_output = triage.get("sarif", sarif_output)
                 formats = tuple(dict.fromkeys((*formats, *triage.get("formats", ()))))
-                outputs.update(
-                    {
-                        name: value
-                        for name, value in triage.items()
-                        if name in {"json_path", "sarif_path"}
-                    }
-                )
-        outputs.update(formats=formats, sarif=sarif_output)
+                for name in ("sarif", "json_path", "sarif_path"):
+                    if name in triage:
+                        outputs[name] = triage[name]
+        outputs["formats"] = formats
         args.output_file = save_graph_outputs(
             args.output_file,
             {"review": outputs},
@@ -226,13 +199,7 @@ def _execute_review(
         not getattr(args, "triage", False)
         or "triage" in streaming_stages(engine.execution._stages, "triage")
     ):
-        result_formats = (
-            result_node.formats
-            or tuple(
-                dict.fromkeys(output_format(path) for path in args.output_file or ())
-            )
-            or ("json",)
-        )
+        result_formats = _result_formats(result_node, args.output_file) or ("json",)
         generated = (
             bool(getattr(args, "_metis_generated_output", False))
             or not args.output_file
@@ -277,23 +244,14 @@ def _execute_review(
 
 
 def _triage_review_output(engine, outputs, args):
-    options = _triage_options(args)
-    source_path = outputs.get("json_path") or outputs.get("sarif_path")
-    action = (
-        functools.partial(engine.execute_triage_file, source_path, source_path)
-        if source_path is not None
-        else functools.partial(engine.execute_triage, outputs.get("sarif"))
-    )
+    options = {"codegraph": outputs.get("codegraph"), "options": _triage_options(args)}
+    source = outputs.get("json_path") or outputs.get("sarif_path")
+    if source is not None:
+        action = partial(engine.execute_triage_file, source, source, **options)
+    else:
+        action = partial(engine.execute_triage, outputs.get("sarif"), **options)
     with usage_operation("triage"):
-        return run_triage_action(
-            args,
-            action=functools.partial(
-                action,
-                codegraph=outputs.get("codegraph"),
-                options=options,
-            ),
-            spinner_text="Triaging findings...",
-        )
+        return run_triage_action(args, action=action)
 
 
 def run_init(engine, args, runtime: CommandRuntime):
@@ -385,86 +343,79 @@ def run_ask(engine, question, args, runtime: CommandRuntime):
     )
 
 
+def _load_triage_input(path, suffix):
+    if suffix == ".sarif":
+        return load_sarif_file(path), None
+    payload = load_json_object_file(path)
+    if isinstance(payload.get("reviews"), list):
+        return generate_sarif(payload, read_source=False), payload
+    if not isinstance(payload.get("runs"), list):
+        raise ValueError(
+            "JSON input must contain a Metis reviews array or a SARIF runs array."
+        )
+    return payload, None
+
+
 def run_triage(engine, findings_path, args, runtime: CommandRuntime):
-    if not Path(findings_path).is_file():
+    path = Path(findings_path)
+    if not path.is_file():
         raise FileNotFoundError(f"File not found: {findings_path}")
-    suffix = Path(findings_path).suffix.lower()
+    suffix = path.suffix.lower()
     if suffix not in {".json", ".sarif"}:
         raise ValueError("Only .sarif and .json input files are supported.")
-    stage = engine.execution._stages.get("triage")
+
+    stages = engine.execution._stages
+    stage = stages.get("triage")
     nodes = stage.nodes if stage is not None else {}
     result_node = next(
         (node for node in nodes.values() if node.filename is not None),
         nodes.get("result"),
     )
     filename = getattr(result_node, "filename", None)
-    formats = tuple(getattr(result_node, "formats", None) or ())
-    streaming = "triage" in streaming_stages(engine.execution._stages, "triage")
-    if not formats and args.output_file:
-        formats = tuple(dict.fromkeys(output_format(path) for path in args.output_file))
-    if streaming and not formats and filename is None:
-        formats = ("sarif",)
-    paths = (
-        graph_output_files(
-            args.output_file or ([findings_path] if filename is None else None),
-            {
-                "triage": {
-                    "formats": formats,
-                    "filename": filename,
-                    "sarif_path": findings_path,
-                }
-            },
-            args.quiet,
-            generated_output=not args.output_file and filename is not None,
-        )["triage"]
-        if streaming
-        else []
-    )
-    destination = next(
-        (
-            path
-            for path in paths
-            if output_format(path)
-            in ({"json"} if suffix == ".json" else {"json", "sarif"})
-        ),
-        None,
-    )
-    temporary = (
-        TemporaryDirectory(prefix="metis-triage-")
-        if streaming and destination is None
-        else nullcontext()
-    )
-    with temporary as directory:
-        if directory is not None:
-            destination = Path(directory) / "triage.json"
-        results = None
-        if streaming:
-            action = functools.partial(
-                engine.execute_triage_file, findings_path, destination
+    formats = _result_formats(result_node, args.output_file)
+    selected_outputs = args.output_file
+    options = _triage_options(args)
+    results = None
+
+    with ExitStack() as stack:
+        if "triage" in streaming_stages(stages, "triage"):
+            if not formats and filename is None:
+                formats = ("sarif",)
+            plan = {
+                "formats": formats,
+                "filename": filename,
+                "sarif_path": findings_path,
+            }
+            selected_outputs = graph_output_files(
+                args.output_file or ([findings_path] if filename is None else None),
+                {"triage": plan},
+                args.quiet,
+                generated_output=not args.output_file and filename is not None,
+            )["triage"]
+            compatible = {"json"} if suffix == ".json" else {"json", "sarif"}
+            destination = next(
+                (
+                    name
+                    for name in selected_outputs
+                    if output_format(name) in compatible
+                ),
+                None,
+            )
+            if destination is None:
+                directory = stack.enter_context(
+                    TemporaryDirectory(prefix="metis-triage-")
+                )
+                destination = Path(directory) / "triage.json"
+            action = partial(
+                engine.execute_triage_file, findings_path, destination, options=options
             )
         else:
-            if suffix == ".json":
-                payload = load_json_object_file(findings_path)
-                if isinstance(payload.get("reviews"), list):
-                    results = payload
-                    payload = generate_sarif(results, read_source=False)
-                elif not isinstance(payload.get("runs"), list):
-                    raise ValueError(
-                        "JSON input must contain a Metis reviews array or a SARIF runs array."
-                    )
-            else:
-                payload = load_sarif_file(findings_path)
-            action = functools.partial(engine.execute_triage, payload)
+            payload, results = _load_triage_input(findings_path, suffix)
+            action = partial(engine.execute_triage, payload, options=options)
+
         pending_error = None
         try:
-            triage = run_triage_action(
-                args,
-                action=functools.partial(
-                    action,
-                    options=_triage_options(args),
-                ),
-                spinner_text="Triaging findings...",
-            )
+            triage = run_triage_action(args, action=action)
         except BaseException as exc:
             triage = _partial_stage_outputs(
                 exc, "triage", ("sarif", "json_path", "sarif_path")
@@ -473,7 +424,6 @@ def run_triage(engine, findings_path, args, runtime: CommandRuntime):
                 raise
             pending_error = exc
         filename = triage.get("filename") or filename
-        selected_outputs = paths if streaming else args.output_file
         if not selected_outputs and filename is None:
             selected_outputs = [findings_path]
         save_graph_outputs(

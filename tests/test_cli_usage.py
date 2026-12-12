@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
-from metis.cli import entry
-from metis.usage.context import current_operation, current_scope
+from metis.cli import session
+from metis.cli.entry import main
+from metis.usage.context import current_operation
+from metis.usage.context import current_scope
 from metis.usage.runtime import UsageRuntime
 
 
@@ -104,10 +107,10 @@ class _DummyEngine:
         self.closed = True
 
 
-def _setup_cli(monkeypatch, tmp_path):
+def _run_interactive(monkeypatch, tmp_path, command, *flags):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
-        entry,
+        session,
         "load_runtime_config",
         lambda *, config_path=None, enable_psql=False: {
             "llm_provider_name": "dummy",
@@ -123,42 +126,28 @@ def _setup_cli(monkeypatch, tmp_path):
             "similarity_top_k": 3,
         },
     )
-    monkeypatch.setattr(entry, "get_chat_provider", lambda _name: _DummyProvider)
-    monkeypatch.setattr(entry, "get_embedding_provider", lambda _name: _DummyProvider)
-    monkeypatch.setattr(entry, "build_chroma_backend", lambda *args, **kwargs: object())
-    monkeypatch.setattr(entry, "build_pg_backend", lambda *args, **kwargs: object())
-    monkeypatch.setattr(entry, "MetisEngine", _DummyEngine)
+    monkeypatch.setattr(session, "get_chat_provider", lambda _name: _DummyProvider)
+    monkeypatch.setattr(session, "get_embedding_provider", lambda _name: _DummyProvider)
+    monkeypatch.setattr(
+        session, "build_chroma_backend", lambda *args, **kwargs: object()
+    )
+    monkeypatch.setattr(session, "build_pg_backend", lambda *args, **kwargs: object())
+    monkeypatch.setattr(session, "MetisEngine", _DummyEngine)
     captured = []
     monkeypatch.setattr(
         "metis.cli.utils.console.print",
         lambda *args, **kwargs: captured.append(" ".join(str(arg) for arg in args)),
     )
+    monkeypatch.setattr(session, "prompt", Mock(side_effect=[command, EOFError]))
+    monkeypatch.setattr(
+        "sys.argv", ["metis", "--interactive", *flags, "--codebase-path", str(tmp_path)]
+    )
+    main()
     return captured
 
 
 def test_interactive_command_prints_usage_and_persists_run(monkeypatch, tmp_path):
-    captured = _setup_cli(monkeypatch, tmp_path)
-    prompts = iter(["ask explain"])
-
-    def prompt(*_args, **_kwargs):
-        try:
-            return next(prompts)
-        except StopIteration as exc:
-            raise EOFError from exc
-
-    monkeypatch.setattr(entry, "prompt", prompt)
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "metis",
-            "--interactive",
-            "--verbose",
-            "--codebase-path",
-            str(tmp_path),
-        ],
-    )
-
-    entry.main()
+    captured = _run_interactive(monkeypatch, tmp_path, "ask explain", "--verbose")
 
     assert any("Token usage (ask)" in line for line in captured)
     assert any("Session token usage" in line for line in captured)
@@ -171,55 +160,15 @@ def test_interactive_command_prints_usage_and_persists_run(monkeypatch, tmp_path
 
 
 def test_interactive_help_does_not_persist_usage(monkeypatch, tmp_path):
-    captured = _setup_cli(monkeypatch, tmp_path)
-    prompts = iter(["help"])
-
-    def prompt(*_args, **_kwargs):
-        try:
-            return next(prompts)
-        except StopIteration as exc:
-            raise EOFError from exc
-
-    monkeypatch.setattr(entry, "prompt", prompt)
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "metis",
-            "--interactive",
-            "--codebase-path",
-            str(tmp_path),
-        ],
-    )
-
-    entry.main()
+    captured = _run_interactive(monkeypatch, tmp_path, "help")
 
     assert not any("Token usage (help)" in line for line in captured)
     assert not any("Session token usage" in line for line in captured)
-    results_dir = tmp_path / "results"
-    usage_files = (
-        sorted(results_dir.glob("metis_usage_*.json")) if results_dir.exists() else []
-    )
-    assert not results_dir.exists()
-    assert not usage_files
+    assert not (tmp_path / "results").exists()
 
 
 def test_interactive_eof_finalizes_usage(monkeypatch, tmp_path):
-    captured = _setup_cli(monkeypatch, tmp_path)
-    prompts = iter(["ask explain"])
-
-    def _fake_prompt(*_args, **_kwargs):
-        try:
-            return next(prompts)
-        except StopIteration as exc:
-            raise EOFError from exc
-
-    monkeypatch.setattr(entry, "prompt", _fake_prompt)
-    monkeypatch.setattr(
-        "sys.argv",
-        ["metis", "--interactive", "--codebase-path", str(tmp_path)],
-    )
-
-    entry.main()
+    captured = _run_interactive(monkeypatch, tmp_path, "ask explain")
 
     assert any("Token usage (ask)" in line for line in captured)
     assert any("Session token usage" in line for line in captured)
@@ -227,29 +176,9 @@ def test_interactive_eof_finalizes_usage(monkeypatch, tmp_path):
 
 
 def test_review_code_with_triage_prints_operation_breakdown(monkeypatch, tmp_path):
-    captured = _setup_cli(monkeypatch, tmp_path)
-    prompts = iter(["review_code"])
-
-    def prompt(*_args, **_kwargs):
-        try:
-            return next(prompts)
-        except StopIteration as exc:
-            raise EOFError from exc
-
-    monkeypatch.setattr(entry, "prompt", prompt)
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "metis",
-            "--interactive",
-            "--verbose",
-            "--triage",
-            "--codebase-path",
-            str(tmp_path),
-        ],
+    captured = _run_interactive(
+        monkeypatch, tmp_path, "review_code", "--verbose", "--triage"
     )
-
-    entry.main()
 
     assert any("Token usage (review_code)" in line for line in captured)
     assert any("Breakdown by operation" in line for line in captured)

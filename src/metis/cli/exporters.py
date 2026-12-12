@@ -8,10 +8,11 @@ import html
 import json
 import re
 from collections import Counter
+from collections import defaultdict
 from datetime import UTC
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Tuple
+from typing import Tuple
 
 from metis.json_io import atomic_text_writer
 from metis.json_io import write_json_atomic
@@ -40,11 +41,10 @@ def export_html(
     """Render the HTML report template with the provided data."""
     issues = _flatten_issues(report_data)
     document = _build_html_document(issues, output_path.name, template, metis_version)
-    html_path = output_path
-    html_path.parent.mkdir(parents=True, exist_ok=True)
-    with atomic_text_writer(html_path) as handle:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with atomic_text_writer(output_path) as handle:
         handle.write(document)
-    return html_path
+    return output_path
 
 
 def export_sarif(
@@ -72,77 +72,47 @@ def export_csv(report_data, output_path: Path) -> Path:
 
 
 def _build_html_document(
-    issues: Iterable[dict], source_name: str, template: str, metis_version: str
+    issues: list[dict], source_name: str, template: str, metis_version: str
 ) -> str:
     generated_at = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
     display_name = Path(source_name).stem if source_name else source_name
     title = f"Metis Security Report - {display_name}"
 
-    severity_counts = Counter()
-    cwe_counts = Counter()
-    file_stats: dict[str, dict[str, object]] = {}
-    folder_stats: dict[str, dict[str, object]] = {}
+    severity_counts: Counter[str] = Counter()
+    cwe_counts: Counter[str] = Counter()
+    by_file: defaultdict[str, Counter[str]] = defaultdict(Counter)
+    by_folder: defaultdict[str, Counter[str]] = defaultdict(Counter)
 
     for issue in issues:
         severity = issue.get("severity") or "Unknown"
         if severity.capitalize() in SEVERITY_PRIORITY or severity.lower() == "unknown":
             severity = severity.capitalize()
         issue["severity"] = severity
-        cwe = issue.get("cwe") or "CWE-Unknown"
         severity_counts[severity] += 1
-        cwe_counts[cwe] += 1
+        cwe_counts[issue["cwe"] or "CWE-Unknown"] += 1
+        by_file[issue["file"]][severity] += 1
+        by_folder[issue["folder"]][severity] += 1
 
-        file_name = issue.get("file", "Unknown") or "Unknown"
-        folder = file_name.split("/", 1)[0] if "/" in file_name else file_name
-        file_entry = file_stats.setdefault(
-            file_name,
-            {
-                "count": 0,
-                "maxSeverity": "Unknown",
-                "severityCounts": Counter(),
-            },
-        )
-        file_entry["count"] = int(file_entry["count"]) + 1
-        file_entry["severityCounts"][severity] += 1
-        current_priority = SEVERITY_PRIORITY.get(file_entry["maxSeverity"], 0)
-        candidate_priority = SEVERITY_PRIORITY.get(severity, 0)
-        if candidate_priority > current_priority:
-            file_entry["maxSeverity"] = severity
-
-        folder_entry = folder_stats.setdefault(
-            folder,
-            {
-                "count": 0,
-                "severityCounts": Counter(),
-            },
-        )
-        folder_entry["count"] = int(folder_entry["count"]) + 1
-        folder_entry["severityCounts"][severity] += 1
-
-    file_stats_serialized = {
-        file_name: {
-            "count": details["count"],
-            "severityCounts": dict(details["severityCounts"]),
-            "maxSeverity": details["maxSeverity"],
-        }
-        for file_name, details in file_stats.items()
-    }
-
-    folder_stats_serialized = {
-        folder_name: {
-            "count": details["count"],
-            "severityCounts": dict(details["severityCounts"]),
-        }
-        for folder_name, details in folder_stats.items()
-    }
-
+    severity_order = [*reversed(SEVERITY_PRIORITY), "Unknown"]
     payload = {
-        "issues": list(issues),
-        "severityOrder": [*reversed(SEVERITY_PRIORITY), "Unknown"],
-        "severityCounts": dict(severity_counts),
-        "cweCounts": dict(cwe_counts),
-        "fileStats": file_stats_serialized,
-        "folderStats": folder_stats_serialized,
+        "issues": issues,
+        "severityOrder": severity_order,
+        "severityCounts": severity_counts,
+        "cweCounts": cwe_counts,
+        "fileStats": {
+            name: {
+                "count": counts.total(),
+                "severityCounts": counts,
+                "maxSeverity": next(
+                    (level for level in severity_order if level in counts), "Unknown"
+                ),
+            }
+            for name, counts in by_file.items()
+        },
+        "folderStats": {
+            name: {"count": counts.total(), "severityCounts": counts}
+            for name, counts in by_folder.items()
+        },
     }
     data_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
     substitutions = {
@@ -156,8 +126,15 @@ def _build_html_document(
     )
 
 
+def cwe_url(cwe: str) -> str:
+    match = re.search(r"(\d+)", cwe)
+    return (
+        f"https://cwe.mitre.org/data/definitions/{match.group(1)}.html" if match else ""
+    )
+
+
 def _flatten_issues(report_data) -> list[dict]:
-    issues = []
+    issues: list[dict] = []
     if not isinstance(report_data, dict):
         return issues
 
@@ -200,21 +177,13 @@ def _flatten_issues(report_data) -> list[dict]:
             else:
                 cwe = str(cwe)
 
-            cwe_match = re.search(r"(\d+)", cwe)
-            cwe_link = (
-                f"https://cwe.mitre.org/data/definitions/{cwe_match.group(1)}.html"
-                if cwe_match
-                else ""
-            )
-
-            folder = file_name.split("/", 1)[0] if "/" in file_name else file_name
             issues.append(
                 {
                     "file": file_name,
                     "line": str(issue.get("line_number") or ""),
                     "severity": severity,
                     "cwe": cwe,
-                    "cweLink": cwe_link,
+                    "cweLink": cwe_url(cwe),
                     "issue": _coerce_to_string(issue.get("issue")),
                     "reasoning": _coerce_to_string(issue.get("reasoning")),
                     "mitigation": _coerce_to_string(issue.get("mitigation")),
@@ -229,7 +198,7 @@ def _flatten_issues(report_data) -> list[dict]:
                     "triageTimestamp": _coerce_to_string(
                         issue.get(METIS_TRIAGE_TIMESTAMP_KEY)
                     ),
-                    "folder": folder,
+                    "folder": file_name.partition("/")[0],
                 }
             )
 

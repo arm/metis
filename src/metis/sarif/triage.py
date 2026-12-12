@@ -92,6 +92,28 @@ def save_sarif_file(path: str | Path, payload: dict[str, Any]) -> None:
     write_json_atomic(p, payload, indent=4)
 
 
+def _findings_by_id(groups: list, *, sarif: bool) -> dict[str, dict[str, Any] | None]:
+    """Keep ambiguous IDs marked so a third occurrence cannot become a match."""
+    items_key, id_key = (
+        ("results", METIS_FINDING_ID_KEY) if sarif else ("reviews", "id")
+    )
+    indexed: dict[str, dict[str, Any] | None] = {}
+    for group in groups:
+        items = group.get(items_key) if isinstance(group, dict) else None
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            record = item.get("properties") if sarif else item
+            if not isinstance(record, dict):
+                continue
+            finding_id = str(record.get(id_key) or "").strip()
+            if finding_id:
+                indexed[finding_id] = None if finding_id in indexed else record
+    return indexed
+
+
 def apply_triage_annotations(report_data: Any, sarif_payload: Any) -> Any:
     if not isinstance(report_data, dict) or not isinstance(sarif_payload, dict):
         return report_data
@@ -100,48 +122,10 @@ def apply_triage_annotations(report_data: Any, sarif_payload: Any) -> Any:
     if not isinstance(reviews, list) or not isinstance(runs, list):
         return report_data
 
-    properties_by_id: dict[str, dict[str, Any]] = {}
-    ambiguous_ids: set[str] = set()
-    for run in runs:
-        results = run.get("results") if isinstance(run, dict) else None
-        if not isinstance(results, list):
-            continue
-        for result in results:
-            properties = result.get("properties") if isinstance(result, dict) else None
-            if not isinstance(properties, dict):
-                continue
-            finding_id = str(properties.get(METIS_FINDING_ID_KEY) or "").strip()
-            if not finding_id:
-                continue
-            if finding_id in properties_by_id:
-                ambiguous_ids.add(finding_id)
-            else:
-                properties_by_id[finding_id] = properties
-    for finding_id in ambiguous_ids:
-        properties_by_id.pop(finding_id, None)
-
-    issues_by_id: dict[str, dict[str, Any]] = {}
-    ambiguous_report_ids: set[str] = set()
-    for review in reviews:
-        issues = review.get("reviews") if isinstance(review, dict) else None
-        if not isinstance(issues, list):
-            continue
-        for issue in issues:
-            if not isinstance(issue, dict):
-                continue
-            finding_id = str(issue.get("id") or "").strip()
-            if not finding_id:
-                continue
-            if finding_id in issues_by_id:
-                ambiguous_report_ids.add(finding_id)
-            else:
-                issues_by_id[finding_id] = issue
-    for finding_id in ambiguous_report_ids:
-        issues_by_id.pop(finding_id, None)
-
-    for finding_id, issue in issues_by_id.items():
+    properties_by_id = _findings_by_id(runs, sarif=True)
+    for finding_id, issue in _findings_by_id(reviews, sarif=False).items():
         properties = properties_by_id.get(finding_id)
-        if properties is not None:
+        if issue is not None and properties is not None:
             _apply_triage_properties(issue, properties)
     return report_data
 

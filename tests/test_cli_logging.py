@@ -12,7 +12,8 @@ import warnings
 
 import pytest
 
-from metis.cli import entry
+from metis.cli import session
+from metis.cli.entry import main
 from metis.cli.utils import configure_logger
 from metis.runlog import current_runlog
 
@@ -20,7 +21,7 @@ from metis.runlog import current_runlog
 @pytest.fixture
 def cli_logger(monkeypatch):
     logger = logging.Logger("cli-logging-test")
-    monkeypatch.setattr(entry, "logger", logger)
+    monkeypatch.setattr(session, "logger", logger)
     monkeypatch.setattr(logging, "captureWarnings", lambda _capture: None)
     for name in (
         "",
@@ -63,15 +64,17 @@ def test_invalid_cli_configuration_fails_before_resources(
 ):
     monkeypatch.setattr("sys.argv", ["metis", *arguments])
     monkeypatch.setattr(
-        entry, "configure_logger", lambda *_args: pytest.fail("logging was configured")
+        session,
+        "configure_logger",
+        lambda *_args: pytest.fail("logging was configured"),
     )
     monkeypatch.setattr(
-        entry,
+        session,
         "load_runtime_config",
         lambda **_kwargs: pytest.fail("runtime was loaded"),
     )
     with pytest.raises(SystemExit) as exc:
-        entry.main()
+        main()
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
 
@@ -87,9 +90,9 @@ def test_cli_normalizes_valid_logging_levels(level, expected, monkeypatch, cli_l
         assert cli_logger.level == expected
         raise OSError("inert stop before engine construction")
 
-    monkeypatch.setattr(entry, "load_runtime_config", stop_after_logging)
+    monkeypatch.setattr(session, "load_runtime_config", stop_after_logging)
     with pytest.raises(SystemExit) as exc:
-        entry.main()
+        main()
     assert exc.value.code == 1
 
 
@@ -142,12 +145,12 @@ def test_logging_destination_error_is_reported_before_runtime(
     )
     monkeypatch.setattr("sys.argv", ["metis", *arguments])
     monkeypatch.setattr(
-        entry,
+        session,
         "load_runtime_config",
         lambda **_kwargs: pytest.fail("runtime was loaded"),
     )
     with pytest.raises(SystemExit) as exc:
-        entry.main()
+        main()
     assert exc.value.code == 1
     output = capsys.readouterr()
     assert "Error:" in output.out

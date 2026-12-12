@@ -50,11 +50,11 @@ built around a typed execution graph.
 | Language plugin | [Language plugins](docs/language-plugins.md); for CodeGraph support also read the [provider](docs/execution-graph.md#codegraph-provider-contract) and [semantics](docs/execution-graph.md#codegraph-semantics-contract) contracts |
 | Model provider | [Adding a provider](docs/providers/adding-new-provider.md), plus the matching provider guide when present |
 | Shared configuration/defaults | [README configuration](README.md#configuration), `src/metis/configuration.py`, `src/metis/metis.yaml`, and `tests/test_configuration.py` |
-| CLI flag or interactive command | `src/metis/cli/entry.py`, `src/metis/cli/command_registry.py`, `src/metis/cli/commands.py`, [README CLI](README.md#running-metis), `tests/test_cli_entry.py`, `tests/test_cli_commands.py`, and `tests/test_cli_e2e.py` |
-| Export format, severity, or SARIF identity | `src/metis/engine/execution/contracts.py`, `src/metis/engine/stages/output.py`, `src/metis/cli/output.py`, `src/metis/cli/exporters.py`, `src/metis/cli/entry.py`, `src/metis/severity.py`, `src/metis/json_io.py`, `src/metis/sarif/`, `tests/test_cli_exporters.py`, `tests/test_cli_output_paths.py`, `tests/test_json_io.py`, and `tests/test_sarif.py` |
+| CLI flag or interactive command | `src/metis/cli/entry.py`, `src/metis/cli/session.py`, `src/metis/cli/console.py`, `src/metis/cli/command_registry.py`, `src/metis/cli/commands.py`, [README CLI](README.md#running-metis), `tests/test_cli_entry.py`, `tests/test_cli_commands.py`, and `tests/test_cli_e2e.py` |
+| Export format, severity, or SARIF identity | `src/metis/engine/execution/contracts.py`, `src/metis/engine/stages/output.py`, `src/metis/cli/output.py`, `src/metis/cli/exporters.py`, `src/metis/cli/session.py`, `src/metis/severity.py`, `src/metis/json_io.py`, `src/metis/sarif/`, `tests/test_cli_exporters.py`, `tests/test_cli_output_paths.py`, `tests/test_json_io.py`, and `tests/test_sarif.py` |
 | Execution facade or entry-point contract | Its extension guide, `tests/test_public_imports.py`, `tests/test_execution_node_api.py`, `tests/test_execution_stage_api.py`, and extension-wheel discovery in `tests/test_execution_e2e.py` |
 | Repository memory | [Repository memory](docs/repository-memory.md) |
-| Vector backend/indexing | [Index capability](docs/capabilities/index.md), [embedding provider](docs/providers/embedding-provider.md), `src/metis/vector_store/`, `src/metis/cli/entry.py`, and `src/metis/cli/utils.py` |
+| Vector backend/indexing | [Index capability](docs/capabilities/index.md), [embedding provider](docs/providers/embedding-provider.md), `src/metis/vector_store/`, `src/metis/cli/session.py`, and `src/metis/cli/utils.py` |
 | Compilation profile | [Compilation profiles](docs/config/compilation_profile.md) |
 | Review path selection | [Review paths](docs/config/review_code_paths.md) |
 | Triage behavior | [Triage flow](docs/triage-flow.md) |

@@ -540,6 +540,8 @@ def test_save_output_json_matches_triage_annotations_by_identity(tmp_path):
     [
         (("duplicate", "duplicate"), ("duplicate",)),
         (("duplicate",), ("duplicate", "duplicate")),
+        (("duplicate",), ("duplicate", " duplicate ", "duplicate")),
+        (("duplicate", " duplicate ", "duplicate"), ("duplicate",)),
     ],
 )
 def test_save_output_ignores_ambiguous_finding_ids(

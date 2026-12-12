@@ -4,29 +4,31 @@
 import contextlib
 import logging
 import os
-import re
-import warnings
-from itertools import chain
-from itertools import groupby
-from pathlib import Path
 import sys
+import warnings
+from pathlib import Path
 
-from rich.console import Console
-from rich.errors import MarkupError
+from rich.markup import escape
+from rich.progress import BarColumn
+from rich.progress import Progress
+from rich.progress import SpinnerColumn
+from rich.progress import TaskProgressColumn
+from rich.progress import TextColumn
+from rich.progress import TimeElapsedColumn
+from rich.progress import TimeRemainingColumn
+
 from metis.runlog import RunLogConfig
 from metis.runlog import build_run_metadata
 from metis.runlog import open_runlog
-from rich.markup import escape
-from rich.progress import (
-    Progress,
-    SpinnerColumn,
-    TextColumn,
-    BarColumn,
-    TaskProgressColumn,
-    TimeElapsedColumn,
-    TimeRemainingColumn,
-)
+from metis.vector_store.retrievers import retriever_query_config
 
+from .console import console as console
+from .console import pretty_print_reviews as pretty_print_reviews
+from .console import print_console as print_console
+from .console import print_error as print_error
+from .console import print_execution_diagnostic as print_execution_diagnostic
+from .console import print_final_usage_summary as print_final_usage_summary
+from .console import print_usage_summary as print_usage_summary
 from .output import METIS_VERSION as METIS_VERSION
 from .output import REPORT_TEMPLATE as REPORT_TEMPLATE
 from .output import export_csv as export_csv
@@ -38,11 +40,7 @@ from .output import output_format as output_format
 from .output import output_path_identity as output_path_identity
 from .output import save_output as save_output
 from .review_checkpoints import review_checkpoint_callbacks
-from metis.vector_store.retrievers import retriever_query_config
-from metis.json_io import JsonSnapshot
-from metis.sarif.triage import _to_finding
 
-console = Console()
 logger = logging.getLogger("metis")
 
 try:
@@ -51,15 +49,6 @@ try:
     PG_SUPPORTED = True
 except ImportError:
     PG_SUPPORTED = False
-
-
-def print_execution_diagnostic(diagnostic, quiet):
-    color = "yellow" if diagnostic.severity == "warning" else "red"
-    print_console(f"[{color}]{escape(diagnostic.message)}[/{color}]", quiet)
-
-
-def print_error(exc, quiet):
-    print_console(f"[bold red]Error:[/bold red] {escape(str(exc))}", quiet)
 
 
 def execution_callbacks(args, *, codebase_path, stage_completed_callback=None):
@@ -92,7 +81,7 @@ def configure_logger(logger, args):
     console_handler.setLevel(level)
     console_handler.setFormatter(formatter)
     level = console_handler.level
-    handlers = [console_handler]
+    handlers: list[logging.Handler] = [console_handler]
     if getattr(args, "log_file", None):
         file_handler = logging.FileHandler(args.log_file)
         file_handler.setLevel(level)
@@ -151,97 +140,6 @@ def workflow_debug_context(args):
     )
 
 
-def print_console(message, quiet=False, **kwargs):
-    if quiet:
-        return
-    try:
-        console.print(message, **kwargs)
-    except MarkupError:
-        fallback_kwargs = dict(kwargs)
-        fallback_kwargs["markup"] = False
-        console.print(str(message), **fallback_kwargs)
-
-
-def _usage_triplet(summary):
-    if not isinstance(summary, dict):
-        return 0, 0, 0
-    input_tokens = int(summary.get("input_tokens") or 0)
-    output_tokens = int(summary.get("output_tokens") or 0)
-    total_tokens = int(summary.get("total_tokens") or (input_tokens + output_tokens))
-    return input_tokens, output_tokens, total_tokens
-
-
-def _format_usage_triplet(summary):
-    input_tokens, output_tokens, total_tokens = _usage_triplet(summary)
-    return (
-        f"(input: {input_tokens:,} · "
-        f"output: {output_tokens:,} · "
-        f"total: {total_tokens:,})"
-    )
-
-
-def _iter_operation_summaries(summary):
-    if not isinstance(summary, dict):
-        return []
-    by_operation = summary.get("by_operation")
-    if not isinstance(by_operation, dict):
-        return []
-    items = [
-        (str(name), op_summary)
-        for name, op_summary in by_operation.items()
-        if isinstance(op_summary, dict) and _usage_triplet(op_summary)[2] > 0
-    ]
-    return sorted(
-        items,
-        key=lambda item: (-_usage_triplet(item[1])[2], item[0]),
-    )
-
-
-def _print_operation_breakdown(summary, quiet=False):
-    items = _iter_operation_summaries(summary)
-    if len(items) <= 1:
-        return
-    print_console("[bold]Breakdown by operation[/bold]", quiet=quiet)
-    for operation_name, operation_summary in items:
-        print_console(
-            f"- {escape(operation_name)} {_format_usage_triplet(operation_summary)}",
-            quiet=quiet,
-        )
-
-
-def print_usage_summary(command_label, current_summary, total_summary, quiet=False):
-    print_console(
-        f"[bold cyan]Token usage ({escape(str(command_label))})[/bold cyan]",
-        quiet=quiet,
-    )
-    print_console(
-        f"Current {_format_usage_triplet(current_summary)}",
-        quiet=quiet,
-    )
-    _print_operation_breakdown(current_summary, quiet=quiet)
-
-
-def print_final_usage_summary(
-    total_summary,
-    saved_path=None,
-    quiet=False,
-    *,
-    include_totals=True,
-):
-    if include_totals:
-        print_console("[bold cyan]Session token usage[/bold cyan]", quiet=quiet)
-        print_console(
-            f"Run total {_format_usage_triplet(total_summary)}",
-            quiet=quiet,
-        )
-        _print_operation_breakdown(total_summary, quiet=quiet)
-    if saved_path:
-        print_console(
-            f"[blue]Usage saved to {escape(str(saved_path))}[/blue]",
-            quiet=quiet,
-        )
-
-
 def with_spinner(task_description, fn, *args, quiet=False, **kwargs):
     """
     Run a function optionally displaying a spinner.
@@ -287,7 +185,7 @@ def with_timer(task_description, fn, *args, quiet=False, **kwargs):
 
 
 def iterate_with_progress(total, iterable):
-    results = []
+    results: list[object] = []
     if total <= 0:
         return results
     with build_standard_progress(transient=True) as progress:
@@ -338,127 +236,6 @@ def check_file_exists(file_path, quiet=False):
 
 def check_dir_exists(dir_path, quiet=False):
     return _check_path(dir_path, Path.is_dir, "Directory", quiet)
-
-
-def _file_review_groups(snapshot, sarif):
-    if sarif:
-
-        def records():
-            for path, result in snapshot.items(("runs", None, "results", None)):
-                finding = _to_finding(
-                    path[1], path[3], result, source_tool="Metis", is_metis_source=True
-                )
-                properties = result.get("properties") or {}
-                yield (
-                    (path[1], finding.file_path),
-                    {
-                        **properties,
-                        "issue": finding.message,
-                        "code_snippet": finding.snippet,
-                        "line_number": properties.get(
-                            "reportedLineNumber", finding.line
-                        ),
-                    },
-                )
-
-        for (_run, file_path), entries in groupby(records(), key=lambda item: item[0]):
-            yield {"file": file_path, "reviews": (item[1] for item in entries)}
-        return
-
-    grouped = groupby(
-        snapshot.items(("reviews", None, "reviews", None)),
-        key=lambda item: item[0][1],
-    )
-    current = next(grouped, None)
-    for path, name in snapshot.items(("reviews", None, "file")):
-        if current is not None and current[0] == path[1]:
-            yield {"file": name, "reviews": (item[1] for item in current[1])}
-            current = next(grouped, None)
-        else:
-            yield {"file": name, "reviews": ()}
-
-
-def pretty_print_reviews(results, quiet=False):
-    if quiet:
-        return
-    if isinstance(results, str | Path):
-        with JsonSnapshot(results) as snapshot:
-            pretty_print_reviews(
-                {
-                    "reviews": _file_review_groups(
-                        snapshot, Path(results).suffix.lower() == ".sarif"
-                    )
-                }
-            )
-        return
-    groups = iter((results.get("reviews") or ()) if results else ())
-    first = next(groups, None)
-    if first is None:
-        print_console("[bold green]No security issues found![/bold green]", quiet)
-        return
-
-    for file_review in chain((first,), groups):
-        file = file_review.get("file", "UNKNOWN FILE")
-        reviews = iter(file_review.get("reviews") or ())
-        first_review = next(reviews, None)
-        if first_review is not None:
-            print_console(f"\n[bold blue]File: {escape(file)}[/bold blue]", quiet)
-            for idx, r in enumerate(chain((first_review,), reviews), 1):
-                print_console(
-                    f" [yellow]Identified issue {idx}:[/yellow] [bold]{escape(r.get('issue', '-'))}[/bold]",
-                    quiet,
-                )
-                if r.get("code_snippet"):
-                    print_console(
-                        f"    [cyan]Snippet:[/cyan] [dim]{r['code_snippet']}",
-                        quiet,
-                    )
-                if r.get("line_number"):
-                    print_console(
-                        f"    [cyan]Line number:[/cyan] {r['line_number']}",
-                        quiet,
-                    )
-                if r.get("cwe"):
-                    cwe_text = str(r["cwe"])
-                    match = re.search(r"(\d+)", cwe_text)
-                    if match:
-                        cwe_url = f"https://cwe.mitre.org/data/definitions/{match.group(1)}.html"
-                        print_console(
-                            f"    [red]CWE:[/red] [link={cwe_url}]{escape(cwe_text)}[/link]",
-                            quiet,
-                        )
-                    else:
-                        print_console(
-                            f"    [red]CWE:[/red] {escape(cwe_text)}",
-                            quiet,
-                        )
-                if severity := r.get("severity"):
-                    severity_color = {
-                        "Low": "green",
-                        "Medium": "yellow",
-                        "High": "red",
-                        "Critical": "magenta",
-                    }.get(severity, "bright_black")
-                    print_console(
-                        f"    [bright_black]Severity:[/bright_black] [bold {severity_color}]{escape(severity)}[/bold {severity_color}]",
-                        quiet,
-                    )
-                if reasoning := r.get("reasoning"):
-                    print_console(f"    [white]Why:[/white] {escape(reasoning)}", quiet)
-                if r.get("mitigation"):
-                    print_console(
-                        f"    [green]Mitigation:[/green] {escape(r['mitigation'])}",
-                        quiet,
-                    )
-                if confidence := r.get("confidence"):
-                    print_console(
-                        f"    [magenta]Confidence:[/magenta] {escape(str(confidence))}",
-                        quiet,
-                    )
-                if any(r.get(field) for field in ("confidence", "severity", "cwe")):
-                    print_console("", quiet)
-        else:
-            print_console(f"[green]No issues in {escape(file)}[/green]", quiet)
 
 
 def build_pg_backend(args, runtime, embed_model_code, embed_model_docs, quiet=False):

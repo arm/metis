@@ -7,36 +7,24 @@ from rich.markup import escape
 from rich.progress import Progress
 from rich.progress import TaskID
 
-from .utils import build_standard_progress, with_spinner, print_console
+from .console import print_console
+from .utils import build_standard_progress
+from .utils import with_spinner
 
 
-def run_triage_action(args, *, action, spinner_text):
+def run_triage_action(args, *, action, spinner_text="Triaging findings..."):
     debug_cb = _make_triage_debug_callback(args)
-    if getattr(args, "verbose", False):
+    if not getattr(args, "verbose", False):
+        return with_spinner(
+            spinner_text, action, debug_callback=debug_cb, quiet=args.quiet
+        )
 
-        def _runner(progress_callback):
-            return action(
-                debug_callback=debug_cb,
-                progress_callback=progress_callback,
-            )
-
-        return _run_with_triage_progress(_runner)
-
-    return with_spinner(
-        spinner_text,
-        action,
-        debug_callback=debug_cb,
-        quiet=args.quiet,
-    )
-
-
-def _run_with_triage_progress(runner):
     with build_standard_progress(transient=False) as progress:
         task = progress.add_task("[cyan]Triaging findings...[/cyan]", total=1)
         callback = TriageProgressReporter(progress, task)
-        result = runner(callback)
+        result = action(debug_callback=debug_cb, progress_callback=callback)
         callback.finish()
-    return result
+        return result
 
 
 class TriageProgressReporter:

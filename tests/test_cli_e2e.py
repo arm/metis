@@ -23,6 +23,31 @@ from test_execution_e2e import (
 from test_execution_e2e import write_execution_config
 
 
+@pytest.mark.parametrize("flag", ["--help", "--version"])
+def test_cli_information_does_not_load_engine(tmp_path, flag):
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "from metis.cli.entry import main\n"
+            "try: main()\n"
+            "finally:\n"
+            "    assert 'metis.engine.core' not in sys.modules\n"
+            "    assert 'metis.providers.registry' not in sys.modules\n",
+            flag,
+        ],
+        cwd=tmp_path,
+        env=extension_environment(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "Metis" in completed.stdout
+    assert not list(tmp_path.iterdir())
+
+
 def run_cli(
     installation, directory, *arguments, input_text=None, config_file="metis.yaml"
 ):

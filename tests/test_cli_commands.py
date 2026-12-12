@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from metis.cli import commands
+from metis.cli import console
 from metis.cli import output as cli_output
 from metis.cli import review_checkpoints
 from metis.cli.command_runtime import CommandRuntime
@@ -68,6 +69,25 @@ def _execution(*, review_formats=("json",), triage_formats=("sarif",)):
             nodes["triage"] = SimpleNamespace(formats=None, filename=None)
         stages[stage] = SimpleNamespace(nodes=nodes, outputs=())
     return SimpleNamespace(_stages=stages)
+
+
+def test_console_prints_streamed_and_in_memory_reviews_identically(tmp_path, capsys):
+    report = {
+        "reviews": [
+            {"file": "clean.py", "reviews": []},
+            {"file": "check.py", "reviews": [{"issue": "Check", "cwe": "CWE-1"}]},
+        ]
+    }
+    path = tmp_path / "review.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    console.pretty_print_reviews(report)
+    text = capsys.readouterr().out
+    assert "No issues in clean.py" in text
+    assert "File: check.py" in text
+    assert "Identified issue 1: Check" in text
+    assert "CWE-1" in text
+    console.pretty_print_reviews(path)
+    assert capsys.readouterr().out == text
 
 
 def test_review_progress_retains_rows_and_resume_position() -> None:
@@ -229,7 +249,7 @@ def test_verbose_direct_review_keeps_final_progress_rows(monkeypatch, tmp_path) 
     assert transient_values == [False]
 
 
-def test_direct_review_honors_disabled_checkpoints(monkeypatch, tmp_path) -> None:
+def test_direct_review_honors_disabled_checkpoints(tmp_path) -> None:
     captured: dict[str, object] = {}
 
     def execute_review(_mode, **kwargs):
@@ -245,14 +265,6 @@ def test_direct_review_honors_disabled_checkpoints(monkeypatch, tmp_path) -> Non
         output_file=[str(tmp_path / "review.json")],
         quiet=True,
         _review_checkpoints_enabled=False,
-    )
-    monkeypatch.setattr(
-        commands,
-        "with_spinner",
-        lambda _message, func, *func_args, **func_kwargs: func(
-            *func_args,
-            **{key: value for key, value in func_kwargs.items() if key != "quiet"},
-        ),
     )
 
     assert commands._execute_review(
@@ -412,16 +424,7 @@ def test_review_commands_route_through_graph(
         triage=False,
         output_file=[str(tmp_path / "report.json")],
     )
-    monkeypatch.setattr(
-        commands,
-        "with_spinner",
-        lambda _message, func, *func_args, **func_kwargs: func(
-            *func_args,
-            **{k: v for k, v in func_kwargs.items() if k != "quiet"},
-        ),
-    )
     monkeypatch.setattr(cli_output, "save_output", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(commands, "print_console", lambda *_args, **_kwargs: None)
 
     target = None
     if filename is not None:
@@ -626,7 +629,7 @@ def test_review_checkpoints_write_legacy_schema(tmp_path):
     }
 
 
-def test_run_update_uses_indexing_domain_surface(monkeypatch, tmp_path):
+def test_run_update_uses_indexing_domain_surface(tmp_path):
     patch_file = tmp_path / "change.diff"
     patch_file.write_text("diff --git a/a.py b/a.py", encoding="utf-8")
 
@@ -638,13 +641,6 @@ def test_run_update_uses_indexing_domain_surface(monkeypatch, tmp_path):
 
     engine = SimpleNamespace(indexing=_IndexingDomain())
     args = SimpleNamespace(quiet=True)
-
-    monkeypatch.setattr(commands, "print_console", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        commands,
-        "with_spinner",
-        lambda _message, func, *func_args, **_func_kwargs: func(*func_args),
-    )
 
     commands.run_update(
         engine,
@@ -677,7 +673,6 @@ def test_run_index_verbose_uses_indexing_domain_surface(monkeypatch):
 
     engine = SimpleNamespace(indexing=_IndexingDomain())
 
-    monkeypatch.setattr(commands, "print_console", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         commands, "iterate_with_progress", lambda _total, iterable: list(iterable)
     )
@@ -738,18 +733,6 @@ def test_run_review_code_triggers_triage_when_global_flag_enabled(
         command_args=[],
     )
 
-    monkeypatch.setattr(commands, "print_console", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        commands,
-        "with_spinner",
-        lambda _message, func, *func_args, **func_kwargs: func(
-            *func_args,
-            **{k: v for k, v in func_kwargs.items() if k != "quiet"},
-        ),
-    )
-    monkeypatch.setattr(
-        "metis.cli.utils.pretty_print_reviews", lambda *_args, **_kwargs: None
-    )
     monkeypatch.setattr(cli_output, "save_output", lambda *_args, **_kwargs: None)
 
     commands.run_review_code(engine, args, runtime)
@@ -837,16 +820,6 @@ def test_run_review_code_preserves_review_output_when_triage_fails(
         output_file=None,
     )
     runtime = CommandRuntime(command="review_code", command_args=[])
-    monkeypatch.setattr(
-        commands,
-        "with_spinner",
-        lambda _message, func, *func_args, **func_kwargs: func(
-            *func_args,
-            **{k: v for k, v in func_kwargs.items() if k != "quiet"},
-        ),
-    )
-    monkeypatch.setattr(commands, "print_console", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr("metis.cli.utils.pretty_print_reviews", lambda *_args: None)
 
     def save_output(*_args, **kwargs):
         saved.append(kwargs["sarif_payload"])
