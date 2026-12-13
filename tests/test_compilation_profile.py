@@ -1508,6 +1508,11 @@ def test_profile_preserves_driver_invocation_name(
     tmp_path, node_jobs, relative, name, flags, macro, language
 ):
     clang = _compiler("clang")
+    if sys.platform == "darwin" and Path(clang).samefile("/usr/bin/clang"):
+        # The macOS launcher looks up its own name, so alias the actual compiler.
+        clang = subprocess.check_output(
+            ["/usr/bin/xcrun", "--find", "clang"], text=True, timeout=30
+        ).strip()
     driver = tmp_path / name
     driver.symlink_to(clang)
     source = tmp_path / "target.c"
@@ -1519,7 +1524,7 @@ def test_profile_preserves_driver_invocation_name(
         [command, *flags, "-E", source.name],
         cwd=tmp_path,
         timeout=30,
-        capture_output=True,
+        stdout=subprocess.PIPE,
         check=True,
     )
     assert b"void target" in expected.stdout
