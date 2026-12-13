@@ -28,9 +28,14 @@ Metis review JSON written to JSON uses `json_path`. Unknown fields and existing
 annotations survive; whitespace may change. Reads use bounded batches of at least
 64 findings, growing to fit the node's worker limit. Each finding is a separate
 job; a batch finishes before the next is loaded.
-Models, grants, callbacks, and worker limits still apply. Prerequisite stages and
-external nodes do not run for the standalone file API; incompatible triage graphs
-are rejected before execution. Existing dictionary APIs stay unchanged; callbacks
+
+The same models, grants, callbacks and worker limits apply to the file API.
+This API bypasses prerequisite stages and external nodes.
+If you specify [`compilation_profile`](config/compilation_profile.md), Metis
+starts the node separately to prepare the active source for Triage.
+Metis rejects incompatible graphs before execution.
+
+The dictionary APIs do not change. Callbacks
 receive `SarifFinding` values with exported SARIF coordinates.
 
 Completed decisions are appended to the shared journal automatically. There are
@@ -83,14 +88,32 @@ window. Finding text is context, not verified source evidence.
 
 ## Model decisions and source validation
 
-The model decides whether source evidence supports the finding (`valid`),
-refutes it (`invalid`), or cannot settle it (`inconclusive`). Verdicts are not
-overridden by keyword rules.
+Triage uses the supplied evidence and the source code that the model
+examined for each finding.
+
+| Status | What the evidence shows |
+| --- | --- |
+| `valid` | The problem can occur. The evidence shows how each necessary condition can occur. |
+| `invalid` | The problem cannot occur. The evidence shows what prevents it. |
+| `inconclusive` | Necessary evidence is missing or the facts disagree. |
+
+An unknown caller or an empty search result alone cannot make a finding
+`invalid`. If a necessary step is unknown, the status is `inconclusive`.
+The model records these steps in `metisTriageUnresolvedHops`.
+Missing optional build data alone does not change the status.
+
+Metis uses the decision fields. It does not search the explanation for keywords.
 
 Both decisive statuses require citations and a resolution chain in the built-in
 workflow. Citations use `file:line` or `file:start-end`. They must refer to source
 lines actually displayed in the initial evidence or successful navigation-tool
 results for that finding, remain inside the codebase, and match current source.
+
+Metis rejects a citation if the range contains only white space.
+With a compilation profile, Metis accepts only active source in that profile.
+After a profile change, Metis rejects citations to files that the new
+profile excludes.
+
 These checks verify provenance, not the semantic truth of the model's reasoning.
 Validated citations are exported as sorted, deduplicated codebase-relative paths;
 single-line ranges use `file:line`.
@@ -111,6 +134,84 @@ behavior, are attributed with source `policy`, and preserve
 
 Citation validation applies to the built-in workflow; external classifiers use
 their own response schemas.
+
+## Profiled release triage
+
+A [compilation profile](config/compilation_profile.md#release-scope) identifies
+active source lines. It cannot show which code the linker kept or which
+functions the program calls. You can use Triage without a CodeGraph, a binary
+file or a linker report.
+
+For `valid`, the model must supply the evidence in the table.
+This rule also applies to decisions from navigation sessions.
+
+| Item | Necessary evidence in the active source |
+| --- | --- |
+| Operation | A citation to the reported operation |
+| Production path | The entry point or registration and the sequence of calls or bindings to the operation |
+| Trigger | The input or state that can cause the problem. If applicable, the evidence must show who controls the input. |
+| Configuration | The applicable settings. The model must compare them with the values necessary for the problem to occur. |
+
+A function definition, prototype or exported symbol alone cannot show that
+the program calls a function. A recommendation for more tests cannot show
+that a problem occurs in production.
+
+Metis uses Tree-sitter to examine definitions, calls and callback bindings.
+For example, `sizeof(compute(x))` does not call `compute`.
+A reference in `noexcept` or a C++ `requires` expression does not show that a
+call occurs. Metis ignores arguments that a macro in the same file discards.
+
+Each entry in `production_path` must identify a call or binding.
+List the sites once, in order from the entry point to the affected function.
+Put other evidence in `evidence` and explain the steps in `resolution_chain`.
+An extra step can cause Metis to reject the path.
+
+If a C annotation such as `__preserve_symbol` hides a function definition,
+Metis can ignore the annotation in memory. The source and line numbers stay the same.
+If Metis cannot identify the function that contains a call, it reports
+`UNVERIFIED_FUNCTION_SCOPE` and sets the status to `inconclusive`.
+A callback binding at file or namespace scope can identify an entry point.
+
+If two functions share a line, the line number alone cannot identify the
+applicable function. The paths `./main.c` and `main.c` identify the same file.
+
+If the configuration cannot change the result, no setting values are necessary.
+If the operation, call or trigger uses a macro that the model examined, the
+model must include that setting.
+
+| Example | Result |
+| --- | --- |
+| `const int FIXED = 1, OTHER = 9;` | The value of `FIXED` is 1. The value of `OTHER` is 9. |
+| `(9U)` or `0x09UL` | Each literal gives the value 9. A compound expression alone is insufficient. |
+| The problem occurs only with 0 slots. The build specifies 9 slots. | The values disagree. Metis cannot accept `valid` for this configuration. |
+
+The model examines production calls, input control, guards and limits on values.
+If a necessary condition is unknown, the status is `inconclusive`.
+Refer to `metisMissingEvidence` for missing evidence and
+`metisTriageValidationErrors` for validation errors.
+
+### Recheck a saved report
+
+The [release triage example](../examples/compilation_profile/metis-release-triage.yaml)
+uses `build/compile_commands.json` in the project directory.
+It starts Triage without a new review.
+Use `--include-triaged` to examine findings that have a decision.
+
+1. In the build environment, set `OPENAI_API_KEY`.
+2. Replace `/path/to/project` with the path to the project root.
+3. From the Metis directory, enter this command.
+
+```sh
+metis --config examples/compilation_profile/metis-release-triage.yaml \
+  --codebase-path /path/to/project --interactive --include-triaged
+```
+
+4. To keep the input report, select a different output path.
+5. At the Metis prompt, enter the `triage` command with your SARIF or JSON report.
+
+```text
+triage original.sarif --output-file release-triaged.sarif
+```
 
 ### Reuse a validated verdict
 

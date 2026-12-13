@@ -7,6 +7,7 @@ from collections import UserString
 from collections.abc import Mapping
 from collections.abc import Sequence
 from concurrent.futures import CancelledError
+from contextlib import nullcontext
 from dataclasses import dataclass
 import time
 from dataclasses import replace
@@ -546,7 +547,7 @@ def _node_context() -> NodeContext:
     return NodeContext(
         stage="initialize",
         codebase_path=".",
-        repository=Mock(),
+        repository=Mock(profiled_source_fingerprint=None),
         capabilities={},
         prompts=Mock(),
         codegraphs=Mock(),
@@ -988,7 +989,7 @@ def _service(
     service = ExecutionGraphService(
         configuration or _configuration(),
         engine_config=engine_config,
-        repository=Mock(),
+        repository=Mock(source_scope=nullcontext, profiled_source_fingerprint=None),
         capabilities={
             "index": index,
             "memory": Mock(),

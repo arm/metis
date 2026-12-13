@@ -66,6 +66,7 @@ class TriageClassifierService:
         debug_callback: object,
         *,
         navigation: NavigationCapability,
+        profiled: bool = False,
         codegraph: CodeGraph | None = None,
         unavailable_files: tuple[str, ...] = (),
         model: str | None = None,
@@ -77,7 +78,8 @@ class TriageClassifierService:
         unavailable = {self._normalize_path(path) for path in unavailable_files}
         request: TriageRequest = {
             "finding_message": finding.message,
-            "finding_file_path": finding.file_path,
+            "finding_file_path": normalized_path if profiled else finding.file_path,
+            "profiled": profiled,
             "finding_line": finding.line,
             "finding_rule_id": finding.rule_id,
             "finding_snippet": finding.snippet,
@@ -138,6 +140,7 @@ class TriageClassifierService:
                 model_tools=model_tools,
                 model_tool_max_rounds=(model_tool_max_rounds if model_tools else None),
                 max_input_tokens=self._max_input_tokens,
+                language_for_path=self._get_language_name_for_path,
             )
             self._local.workflow = workflow
             self._local.workflow_key = workflow_key

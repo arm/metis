@@ -31,5 +31,5 @@ prompts:
     C-family triage navigation variant:
     - Start with the reported function and inspect local guards, bounds checks, null checks, ownership/lifetime balance, and error-unwind paths before widening search.
     - Prefer exact symbol searches for macros, inline helpers, wrappers, allocation/free pairs, lock/unlock pairs, callbacks, and table dispatch entries.
-    - Resolve one concrete macro/include/generated-code/build-gate hop when it directly controls the finding; mark inconclusive instead of broadening if the hop remains unresolved.
-    - For embedded-like findings, prefer register/MMIO access sites, dispatch/vector tables, linker/build gates, and concrete memory access evidence over generic source-to-sink language.
+    - Check macros, included definitions and configuration values in the available source when they affect the claim. Use inconclusive if a material condition remains unresolved.
+    - For embedded findings, use observed register accesses, dispatch tables and memory operations. Do not infer deployment or request additional build outputs.

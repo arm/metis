@@ -83,8 +83,11 @@ class SourceMap:
         text: str,
         source: bytes | None = None,
         anchor_source: bytes | None = None,
+        *,
+        language: str | None = None,
     ):
         self.rel_path = normalize_path(rel_path)
+        self._language = language
         self.text = text
         self._source = text.encode("utf-8") if source is None else bytes(source)
         self._anchor_source = (
@@ -114,12 +117,14 @@ class SourceMap:
         source: bytes,
         *,
         anchor_source: bytes | None = None,
+        language: str | None = None,
     ) -> "SourceMap":
         return cls(
             rel_path,
             source.decode("utf-8", errors="ignore"),
             source,
             anchor_source,
+            language=language,
         )
 
     @staticmethod
@@ -314,6 +319,23 @@ class SourceMap:
             symbol=symbol,
             kind=kind,
         )
+
+    def verify_anchor_source(self, file_path: str) -> None:
+        """Reject checkout changes between profiling and the start of review."""
+        error = f"Source changed during review: {file_path}"
+        if not os.path.isfile(file_path):
+            raise RuntimeError(error)
+        expected = memoryview(self._anchor_source)
+        try:
+            with open(file_path, "rb") as stream:
+                for offset in range(0, len(expected), 65536):
+                    chunk = expected[offset : offset + 65536]
+                    if stream.read(len(chunk)) != chunk:
+                        raise RuntimeError(error)
+                if stream.read(1):
+                    raise RuntimeError(error)
+        except OSError as exc:
+            raise RuntimeError(error) from exc
 
     def verify_lines(
         self, start_line: int, end_line: int, snippet: str
@@ -512,7 +534,9 @@ class SourceMap:
         return self._functions
 
     def _spans_from_tree(self) -> list[tuple[int, int, str]]:
-        language = _TS_LANGUAGE_BY_EXT.get(os.path.splitext(self.rel_path)[1].lower())
+        language = self._language or _TS_LANGUAGE_BY_EXT.get(
+            os.path.splitext(self.rel_path)[1].lower()
+        )
         if language is None:
             return []
         try:

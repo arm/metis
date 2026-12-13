@@ -55,9 +55,9 @@ built around a typed execution graph.
 | Execution facade or entry-point contract | Its extension guide, `tests/test_public_imports.py`, `tests/test_execution_node_api.py`, `tests/test_execution_stage_api.py`, and extension-wheel discovery in `tests/test_execution_e2e.py` |
 | Repository memory | [Repository memory](docs/repository-memory.md) |
 | Vector backend/indexing | [Index capability](docs/capabilities/index.md), [embedding provider](docs/providers/embedding-provider.md), `src/metis/vector_store/`, `src/metis/cli/session.py`, and `src/metis/cli/utils.py` |
-| Compilation profile | [Compilation profiles](docs/config/compilation_profile.md) |
+| Compilation profile | [Compilation profiles](docs/config/compilation_profile.md), `src/metis/engine/nodes/compilation_profile/` (`selection.py` selects review inputs, `database.py` loads entries, `compiler.py` runs commands, `service.py` stages filtered files), `src/metis/engine/source/profile.py`, and `tests/test_compilation_profile.py` |
 | Review path selection | [Review paths](docs/config/review_code_paths.md) |
-| Triage behavior | [Triage flow](docs/triage-flow.md) |
+| Triage behavior | [Triage flow](docs/triage-flow.md), `src/metis/engine/nodes/triage/workflow/source_evidence.py`, `src/metis/engine/nodes/triage/workflow/applicability.py` and `tests/test_profiled_triage.py` |
 | Run log | [Run-log format](docs/workflow-log-format.md), `src/metis/runlog/`, and `tests/test_runlog.py` |
 | Usage accounting | `src/metis/usage/`, `tests/test_usage.py`, and `tests/test_cli_usage.py` |
 | Engine composition or lifecycle | `src/metis/engine/core.py`, `src/metis/engine/nodes/builtins.py`, `tests/test_engine_core.py`, and `tests/test_engine_lifecycle.py` |

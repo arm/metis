@@ -3,9 +3,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from io import StringIO
 from itertools import islice
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,9 +24,9 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
-from pydantic import TypeAdapter
 
 from metis.engine.source import SourceMap
+from metis.engine.source.profile import ProfileFiles
 from metis.generated_artifacts import generated_artifact_paths
 from metis.json_io import parse_json_object
 from metis.utils import resolve_path_within_root, source_lines
@@ -53,6 +53,16 @@ class NavigationCapabilityConfiguration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+_Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class _SearchProfile(BaseModel):
+    tree: Path
+    files: dict[str, tuple[_Digest, _Digest]]
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
 class NavigationCapability:
     def __init__(
         self,
@@ -66,8 +76,7 @@ class NavigationCapability:
         self.timeout_seconds = timeout_seconds
         self.max_chars = max_chars
         self._repository = repository
-        self._profile_sources: dict[str, tuple[str, str]] | None = None
-        self._profile_cache: tuple[str, str] | None = None
+        self._search_profile: _SearchProfile | None = None
         # Serialize subprocess tools; add a measured FD-aware pool if tool
         # latency becomes material.
         self._subprocess_lock = Lock()
@@ -88,47 +97,53 @@ class NavigationCapability:
             ]
         )
 
-    def _source_snapshot(self) -> str | None:
+    def _search_manifest(
+        self, basename: str | None = None, *, target: Path | None = None
+    ) -> str | None:
+        """Only None permits native search. An empty manifest has no visible files."""
         artifact = (
             self._repository.profiled_source if self._repository is not None else None
         )
         if artifact is None:
             return None
-        fingerprint = artifact.reference.fingerprint
-        cached = self._profile_cache
-        if cached is None or cached[0] != fingerprint:
-            snapshot = {
-                name: (
-                    hashlib.sha256(raw).hexdigest(),
-                    artifact.canonical_sources.get(name, raw)
-                    .decode("utf-8", errors="ignore")
-                    .replace("\r\n", "\n"),
-                )
-                for name, raw in artifact.raw_sources.items()
-            }
-            cached = (fingerprint, json.dumps(snapshot))
-            self._profile_cache = cached
-        return cached[1]
+        tree = artifact.files
+        names: Iterable[str] = tree
+        prefix = ""
+        if target is not None and target != self.codebase_path:
+            relative = target.relative_to(self.codebase_path).as_posix()
+            if target.is_file():
+                names = (relative,) if relative in tree else ()
+            else:
+                prefix = relative + "/"
+        files = {
+            name: (artifact.raw_hash(name), tree.hashes[name])
+            for name in names
+            if name.startswith(prefix)
+            and (basename is None or name.rpartition("/")[2] == basename)
+        }
+        if not files:
+            return ""
+        # Keep temporary paths off argv, which can surface in tool errors.
+        return json.dumps({"tree": str(tree.root), "files": files})
 
     def _read_text(self, target: Path) -> str:
         if self._repository is not None:
             view = self._repository.source_view_for_path(
                 str(target), require_language_match=False
             )
-            if view is not None and view.raw:
+            if view is not None:
                 return view.canonical.decode("utf-8", errors="ignore").replace(
                     "\r\n", "\n"
                 )
-        if self._profile_sources is not None:
+        if (profile := self._search_profile) is not None:
             relative = target.relative_to(self.codebase_path).as_posix()
-            record = self._profile_sources.get(relative)
-            if record is not None:
-                source_sha256, text = record
-                if hashlib.sha256(target.read_bytes()).hexdigest() != source_sha256:
-                    raise RuntimeError(
-                        f"Profiled source changed after initialization: {target}"
-                    )
-                return text
+            record = profile.files.get(relative)
+            if record is None:
+                return ""
+            raw_hash, filtered_hash = record
+            ProfileFiles.read_verified(self.codebase_path, relative, raw_hash)
+            content = ProfileFiles.read_verified(profile.tree, relative, filtered_hash)
+            return content.decode("utf-8", errors="ignore").replace("\r\n", "\n")
         return target.read_text(encoding="utf-8", errors="ignore")
 
     def read_source_text(self, path: str) -> str:
@@ -224,7 +239,12 @@ class NavigationCapability:
             ) as proc:
                 try:
                     stdout, stderr = proc.communicate(
-                        input=input_text, timeout=max(0, deadline - monotonic())
+                        input=(
+                            input_text.encode("utf-8")
+                            if nul_records and input_text is not None
+                            else input_text
+                        ),
+                        timeout=max(0, deadline - monotonic()),
                     )
                 except BaseException:
                     try:
@@ -255,8 +275,16 @@ class NavigationCapability:
         return text
 
     def _iter_files(self, base: Path):
+        profile = self._search_profile
+
         def handle_discovery_error(error: OSError) -> None:
             raise error
+
+        def in_profile(path: Path) -> bool:
+            return (
+                profile is None
+                or path.relative_to(self.codebase_path).as_posix() in profile.files
+            )
 
         artifacts = generated_artifact_paths(
             self.codebase_path, timeout_seconds=self.timeout_seconds
@@ -281,14 +309,25 @@ class NavigationCapability:
         ):
             return
         if base.is_file():
-            yield base
+            if in_profile(base):
+                yield base
             return
-        for root, directories, files in os.walk(base, onerror=handle_discovery_error):
-            root_path = Path(root)
+        scan_root = profile.tree if profile is not None else self.codebase_path
+        scan_base = scan_root / base.relative_to(self.codebase_path)
+        if profile is not None:
+            if scan_base.resolve() != scan_base:
+                raise ValueError("Invalid profile directory")
+            if not scan_base.exists():
+                return
+        for root, directories, files in os.walk(
+            scan_base, onerror=handle_discovery_error
+        ):
+            root_path = self.codebase_path / Path(root).relative_to(scan_root)
             directories[:] = [
                 name
                 for name in directories
                 if name.casefold() != ".metis"
+                and not (root_path / name).is_symlink()
                 and self._file_identity(root_path / name) not in excluded_identities
             ]
             directories.sort(key=lambda name: (name.lower(), name))
@@ -296,6 +335,7 @@ class NavigationCapability:
                 candidate = root_path / name
                 if (
                     name.casefold() != ".metis"
+                    and in_profile(candidate)
                     and self._file_identity(candidate) not in excluded_identities
                     and not candidate.is_symlink()
                     and candidate.is_file()
@@ -308,11 +348,11 @@ class NavigationCapability:
             self.codebase_path, timeout_seconds=max(0, deadline - monotonic())
         )
         target = self._resolve_path(path, artifacts)
-        snapshot = self._source_snapshot()
+        manifest = self._search_manifest(target=target)
         relocated_state = (self.codebase_path / ".metis").is_symlink()
         needs_pruning = relocated_state or bool(artifacts)
         if (
-            snapshot is None
+            manifest is None
             and self._has_grep
             and (not needs_pruning or self._has_find)
         ):
@@ -354,7 +394,7 @@ class NavigationCapability:
 
         self._compile_pattern(pattern)
         return self._run_python_search(
-            "grep", pattern, target, deadline, snapshot=snapshot
+            "grep", pattern, target, deadline, manifest=manifest
         )
 
     def _find_files(self, relative_path: str, artifacts: frozenset[Path]) -> list[str]:
@@ -376,8 +416,10 @@ class NavigationCapability:
         target: Path,
         deadline: float,
         *,
-        snapshot: str | None = None,
+        manifest: str | None = None,
     ) -> str:
+        if manifest == "":
+            return ""
         return self._run(
             [
                 sys.executable,
@@ -388,11 +430,11 @@ class NavigationCapability:
                 operation,
                 value,
                 str(target),
-                *(["--profile-stdin"] if snapshot is not None else []),
+                *(["--profile-tree"] if manifest is not None else []),
             ],
             deadline=deadline,
             nul_records=operation == "find",
-            input_text=snapshot,
+            input_text=manifest,
         )
 
     @staticmethod
@@ -408,13 +450,15 @@ class NavigationCapability:
     def _grep_python(self, pattern: str, target: Path) -> str:
         regex = self._compile_pattern(pattern)
         lines: list[str] = []
+        length = 0
         for file_path in self._iter_files(target):
             rel = file_path.relative_to(self.codebase_path).as_posix()
             text = self._read_text(file_path)
             for lineno, line in enumerate(source_lines(text), start=1):
                 if regex.search(line):
                     lines.append(f"{rel}:{lineno}:{line}")
-                    if sum(len(x) + 1 for x in lines) >= self.max_chars:
+                    length += len(lines[-1]) + 1
+                    if length >= self.max_chars:
                         return self._clip("\n".join(lines))
         return self._clip("\n".join(lines))
 
@@ -422,7 +466,8 @@ class NavigationCapability:
         deadline = monotonic() + self.timeout_seconds
         if not name or "/" in name or "\\" in name:
             return []
-        if self._has_find:
+        manifest = self._search_manifest(name)
+        if manifest is None and self._has_find:
             artifacts = generated_artifact_paths(
                 self.codebase_path, timeout_seconds=max(0, deadline - monotonic())
             )
@@ -437,7 +482,9 @@ class NavigationCapability:
                 nul_records=True,
             )
         else:
-            output = self._run_python_search("find", name, self.codebase_path, deadline)
+            output = self._run_python_search(
+                "find", name, self.codebase_path, deadline, manifest=manifest
+            )
         found: list[str] = []
         for item in (output or "").split("\0"):
             if not item:
@@ -464,18 +511,22 @@ class NavigationCapability:
         start_idx = max(0, start_line - 1)
         source_input = (
             StringIO(self._read_text(target))
-            if self._repository is not None
-            and self._repository.profiled_source is not None
+            if self._search_profile is not None
+            or (
+                self._repository is not None
+                and self._repository.profiled_source is not None
+            )
             else target.open(encoding="utf-8", errors="ignore")
         )
         with source_input as source:
             if end_line < 0:
-                lines = source.readlines()[:end_line]
+                body = "".join(source.readlines()[:end_line])
             else:
-                lines = islice(
-                    source, min(start_idx, sys.maxsize), min(end_line, sys.maxsize)
+                body = "".join(
+                    islice(
+                        source, min(start_idx, sys.maxsize), min(end_line, sys.maxsize)
+                    )
                 )
-            body = "".join(lines)
         return self._clip(SourceMap.number_text(body, start_idx + 1))
 
 
@@ -486,11 +537,15 @@ if __name__ == "__main__":
         max_chars=int(sys.argv[3]),
     )
     if sys.argv[7:]:
-        if sys.argv[7:] != ["--profile-stdin"]:
+        if sys.argv[7:] != ["--profile-tree"]:
             raise ValueError("Unexpected navigation worker profile arguments")
-        navigation._profile_sources = TypeAdapter(
-            dict[str, tuple[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")], str]]
-        ).validate_python(parse_json_object(sys.stdin.buffer.read()))
+        profile = _SearchProfile.model_validate(
+            parse_json_object(sys.stdin.buffer.read())
+        )
+        tree = profile.tree
+        if tree.resolve() != tree or not tree.is_dir():
+            raise ValueError("Invalid profile directory")
+        navigation._search_profile = profile
     if sys.argv[4] == "grep":
         output = navigation._grep_python(sys.argv[5], Path(sys.argv[6]))
     else:

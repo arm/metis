@@ -74,7 +74,7 @@ class ParsedFileGraph:
 
 class CFamilyCodeGraphProvider:
     __metis_cache_identity__ = (
-        "metis.plugins.c_family.codegraph:CFamilyCodeGraphProvider:4"
+        "metis.plugins.c_family.codegraph:CFamilyCodeGraphProvider:5"
     )
 
     def __init__(self, context: CodeGraphProviderContext) -> None:

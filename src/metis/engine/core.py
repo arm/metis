@@ -580,7 +580,9 @@ class MetisEngine:
                 first_error = exc
         with self._close_lock:
             resources = (
-                () if self._closed else (self._triage_classifier, self.capabilities)
+                ()
+                if self._closed
+                else (self._triage_classifier, self.capabilities, self.repository)
             )
             self._closed = True
         for resource in resources:

@@ -4,21 +4,17 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Callable
 from collections.abc import Iterable
-from codecs import escape_decode
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from functools import partial
-from hashlib import sha256
 from pathlib import Path
 from threading import Event
 from threading import Lock
 from typing import TYPE_CHECKING
 from typing import Any
 
-import unidiff
 from pydantic import ValidationError
 
 from metis import runlog
@@ -41,6 +37,7 @@ from metis.engine.stages.review.models import ReviewRequest
 from metis.engine.stages.review.models import ReviewRun
 from metis.engine.stages.review.models import ReviewStatus
 from metis.engine.stages.review.models import StandardReviewResult
+from metis.engine.stages.review.scope import patch_entries
 from metis.engine.stages.review.scope import select_review_targets
 from metis.engine.threat_context_retrieval import get_threat_model_context
 from metis.utils import resolve_path_within_root
@@ -192,8 +189,19 @@ class SimpleLlmReviewService:
         )
 
     def _review_graph(self, index, model, navigation) -> Any:
+        # Indexed passages cannot be verified against the active compiler view.
+        if index is not None and self._repository.profiled_source is not None:
+            index = None
         graph_kwargs = {"navigation": navigation} if navigation is not None else {}
         return self._review_graph_factory(index, model, **graph_kwargs)
+
+    def _checkpoint_key(self, graph, request: ReviewRequest, session) -> str | None:
+        key = graph.checkpoint_key(request) if session is not None else None
+        if key is not None and (
+            profile := self._repository.profiled_source_fingerprint
+        ):
+            return f"profile:{profile}:{key}"
+        return key
 
     def execute_standard_review_with_outcome(
         self,
@@ -339,13 +347,13 @@ class SimpleLlmReviewService:
             self._config.codebase_path, file_path, preserve_aliases=True
         )
         file_path = str(source_path)
-        source_view = self._repository.source_view_for_path(file_path)
+        source_view = self._repository.source_view_for_path(
+            file_path, require_language_match=False
+        )
         if source_view is None:
             snippet = source_path.read_text(encoding="utf-8", errors="ignore")
-            anchor_source_hash = None
         else:
             snippet = source_view.canonical.decode("utf-8", errors="ignore")
-            anchor_source_hash = sha256(source_view.raw).hexdigest()
         if not snippet.strip():
             return None
 
@@ -369,43 +377,36 @@ class SimpleLlmReviewService:
             "mode": "file",
             "threat_model_context": threat_model_context,
         }
-        if anchor_source_hash is not None:
-            req["anchor_source_hash"] = anchor_source_hash
         graph = review_graph or self._review_graph_factory(None, None)
-        checkpoint_key = (
-            graph.checkpoint_key(req) if checkpoint_session is not None else None
-        )
+        checkpoint_key = self._checkpoint_key(graph, req, checkpoint_session)
         if (
             load_checkpoint
             and checkpoint_key is not None
             and checkpoint_session is not None
         ):
             cached = checkpoint_session.get(f"file:{checkpoint_key}")
-            group = _cached_group(cached)
-            if group is not None and graph.checkpoint_evidence_valid(cached):
+            cached_group = _cached_group(cached)
+            if cached_group is not None and graph.checkpoint_evidence_valid(cached):
                 return _review_group_payload(
-                    group,
+                    cached_group,
                     relative_path=relative_path,
                     file_path=file_path,
                 )
         if cache_only:
             return None
 
-        if source_view is None:
-            result = _graph_review(graph, req, checkpoint_key=checkpoint_key, emit=emit)
-        else:
-            result = _graph_review(
-                graph,
-                req,
-                checkpoint_key=checkpoint_key,
-                emit=emit,
-                source_map=SourceMap(
-                    relative_path,
-                    snippet,
-                    source=source_view.canonical,
-                    anchor_source=source_view.raw,
-                ),
+        source_map = None
+        if source_view is not None:
+            source_map = SourceMap(
+                relative_path,
+                snippet,
+                source=source_view.canonical,
+                anchor_source=source_view.raw,
+                language=source_view.language,
             )
+        result = _graph_review(
+            graph, req, checkpoint_key=checkpoint_key, emit=emit, source_map=source_map
+        )
         navigation_evidence = result.get("navigation_evidence") if result else None
         if result:
             group = ReviewGroup.model_validate(result)
@@ -457,30 +458,16 @@ class SimpleLlmReviewService:
         summary_input=None,
         begin_patch_entry=None,
     ):
-        patch_text = Path(patch_file).read_text(encoding="utf-8")
-        diff = unidiff.PatchSet.from_string(patch_text)
-        if patch_text.strip() and not diff:
-            raise ValueError("Patch file contains no file changes")
-        logger.info("Parsed the patch file successfully.")
         file_reviews = []
         overall_summaries = []
         metisignore_spec = self._repository.load_metisignore()
         graph = review_graph or self._review_graph_factory(None, model)
-        for entry_index, file_diff in enumerate(diff):
-            if file_diff.is_removed_file or file_diff.is_binary_file:
-                continue
-            patch_path = file_diff.path
-            if patch_path.startswith('"') and patch_path.endswith('"'):
-                patch_path = os.fsdecode(
-                    escape_decode(os.fsencode(patch_path[1:-1]))[0]
-                )
+        for entry_index, file_diff, patch_path in patch_entries(patch_file):
             plugin = self._repository.get_plugin_for_path(patch_path)
             if not plugin:
                 continue
-            if not file_diff.added and not file_diff.removed:
-                continue
-            snippet = str(file_diff)
             language_prompts = plugin.get_prompts()
+            source_map = None
             try:
                 source_path = resolve_path_within_root(
                     self._config.codebase_path,
@@ -491,11 +478,29 @@ class SimpleLlmReviewService:
                 relative_path = self._repository.normalize_match_path(abs_path)
                 if self._repository.is_metisignored(abs_path, spec=metisignore_spec):
                     continue
-                original_content = (
-                    source_path.read_text(encoding="utf-8", errors="ignore")
-                    if source_path.exists()
-                    else ""
+                view = self._repository.source_view_for_path(
+                    abs_path, require_language_match=False
                 )
+                if view is None:
+                    snippet = str(file_diff)
+                    original_content = (
+                        source_path.read_text(encoding="utf-8", errors="ignore")
+                        if source_path.exists()
+                        else ""
+                    )
+                else:
+                    if not view.canonical.strip():
+                        continue
+                    source_map = SourceMap.for_bytes(
+                        relative_path,
+                        view.canonical,
+                        anchor_source=view.raw,
+                        language=view.language,
+                    )
+                    snippet = _profiled_patch(file_diff, source_map)
+                    if not snippet:
+                        continue
+                    original_content = source_map.text
             except CancelledError:
                 raise
             except Exception as exc:
@@ -519,9 +524,7 @@ class SimpleLlmReviewService:
                 "original_file": original_content or "",
                 "threat_model_context": threat_model_context,
             }
-            checkpoint_key = (
-                graph.checkpoint_key(req) if checkpoint_session is not None else None
-            )
+            checkpoint_key = self._checkpoint_key(graph, req, checkpoint_session)
             cached = (
                 checkpoint_session.get(f"patch-file:{checkpoint_key}")
                 if checkpoint_key is not None and checkpoint_session is not None
@@ -556,7 +559,11 @@ class SimpleLlmReviewService:
                 checkpoint_group: ReviewGroup | None = None
                 try:
                     review_dict = _graph_review(
-                        graph, req, checkpoint_key=checkpoint_key, emit=emit
+                        graph,
+                        req,
+                        checkpoint_key=checkpoint_key,
+                        emit=emit,
+                        source_map=source_map,
                     )
                     navigation_evidence = (
                         review_dict.get("navigation_evidence") if review_dict else None
@@ -633,6 +640,34 @@ class SimpleLlmReviewService:
         return {"reviews": file_reviews, "overall_changes": overall_changes}
 
 
+def _profiled_patch(file_diff, source_map: SourceMap) -> str:
+    """Only the checked-out side of a diff has compiler-verified source lines."""
+    hunks = []
+    for hunk in file_diff:
+        hunk.section_header = ""
+        changed = False
+        for line in hunk:
+            number = line.target_line_no
+            if number is None:
+                line.value = "\n"
+                continue
+            if not 1 <= number <= source_map.line_count:
+                raise ValueError("Patch is outside the profiled source")
+            text = source_map.lines[number - 1]
+            if text.strip() and line.value.removesuffix("\n") != text:
+                raise ValueError("Patch does not match the profiled checkout")
+            line.value = text + "\n"
+            if line.is_added and text.strip():
+                changed = True
+        if changed:
+            hunks.append(str(hunk))
+    if not hunks:
+        return ""
+    return f"--- a/{source_map.rel_path}\n+++ b/{source_map.rel_path}\n" + "".join(
+        hunks
+    )
+
+
 def _review_group_payload(
     group: ReviewGroup,
     *,
@@ -678,11 +713,11 @@ def _checkpoint_reviews(group: ReviewGroup) -> list[dict[str, Any]]:
     return [review.model_dump(mode="json") for review in group.reviews]
 
 
-def _graph_review(graph: Any, req: ReviewRequest, *, checkpoint_key, emit, **extra):
+def _graph_review(graph: Any, req: ReviewRequest, *, checkpoint_key, emit, source_map):
     # Omit ``emit`` entirely when unset so graphs without that parameter still work.
     return graph.review(
         req,
         collect_navigation_evidence=checkpoint_key is not None,
         **({"emit": emit} if emit is not None else {}),
-        **extra,
+        **({"source_map": source_map} if source_map is not None else {}),
     )

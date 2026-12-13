@@ -115,7 +115,7 @@ def execute(invocation: NodeInvocation, *, output=None) -> NodeResult:
         with TemporaryDirectory(prefix="metis-dedup-") as directory:
             with ReviewOutput(Path(directory) / "review.json", ()) as output:
                 finalized = _execute_with_output(invocation, combined, output)
-                review = finalized.outputs["review"].review
+                review = cast(FinalReviewRun, finalized.outputs["review"]).review
                 findings = StandardReviewResult.model_validate(
                     load_json_object_file(output.target)
                 )
@@ -131,6 +131,7 @@ def execute(invocation: NodeInvocation, *, output=None) -> NodeResult:
 def _execute_with_output(
     invocation: NodeInvocation, combined: ReviewRun, output: ReviewOutput
 ) -> NodeResult:
+    profile = invocation.context.repository.profiled_source_fingerprint
     result = combined.result
     if result is not None:
         for group in result.reviews:
@@ -139,7 +140,10 @@ def _execute_with_output(
             output.add_summary(result.overall_changes)
     if result is None or isinstance(result, PatchReviewResult):
         if result is not None:
-            output.publish(check_cancelled=_cancellation_checkpoint)
+            output.publish(
+                check_cancelled=_cancellation_checkpoint,
+                profiled_source_fingerprint=profile,
+            )
         return NodeResult({"review": FinalReviewRun(combined)})
     assert isinstance(result, StandardReviewResult)
     output.flush()
@@ -166,7 +170,9 @@ def _execute_with_output(
             output.records(output.path) if diagnostics else consolidated
         ) as records:
             kept_count = output.publish(
-                records, check_cancelled=_cancellation_checkpoint
+                records,
+                check_cancelled=_cancellation_checkpoint,
+                profiled_source_fingerprint=profile,
             )
     deduped = result
     progress(

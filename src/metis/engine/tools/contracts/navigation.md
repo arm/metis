@@ -33,11 +33,11 @@ Execution rules:
 - Paths must remain inside the codebase root.
 - Outputs are clipped to configured limits.
 - Tool failures are errors, not evidence.
-- Canonically profiled files have inactive lines blanked before reads/searches;
-  this includes `.inc` and extensionless includes. Original line numbers remain
-  unchanged. Ambiguous and unprofiled files remain raw reference context. Do not
-  infer build reachability from their visibility; macro semantics and attacker
-  control still require evidence.
+- With a compilation profile, only unambiguous build files and included
+  headers are visible. Inactive lines are blanked at their original line
+  numbers. Unprofiled and ambiguous implementations are unavailable. Do not
+  infer their behavior from declarations or raise a finding that depends
+  on unseen implementation details. Treat missing evidence as unresolved.
 - Text occurrence alone does not prove behavior. Claims require concrete
   file-and-line evidence and a causal explanation.
 - Absence of a `grep` result is not proof of safety unless the searched scope is

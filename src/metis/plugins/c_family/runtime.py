@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,7 +13,9 @@ from metis.utils import resolve_path_within_root
 
 _IDENTIFIER_CALL = re.compile(rb"\b[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*\(")
 _IDENTIFIER = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
+_COMMENT_OR_LITERAL = re.compile(rb"""//|/\*|R"|["']""")
 _Span = tuple[int, int]
+_FunctionAnchor = tuple[int, int, int]
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,45 @@ class _MacroFunctionDefinition:
     parameters: tuple[str, ...]
     referenced_parameter_indexes: frozenset[int]
     passthrough_parameter_index: int | None = None
+
+    @classmethod
+    def from_node(
+        cls, node: Any, source: bytes, lexical_source: bytes
+    ) -> _MacroFunctionDefinition | None:
+        name_node = node.child_by_field_name("name")
+        parameters_node = node.child_by_field_name("parameters")
+        value_node = node.child_by_field_name("value")
+        if name_node is None or parameters_node is None or value_node is None:
+            return None
+        parameters = tuple(
+            source[child.start_byte : child.end_byte].decode("ascii")
+            for child in _walk_nodes(parameters_node)
+            if child.type == "identifier"
+        )
+        if not parameters or len(parameters) != len(set(parameters)):
+            return None
+        value_span = (value_node.start_byte, value_node.end_byte)
+        parameter_indexes = {
+            parameter.encode("ascii"): parameter_index
+            for parameter_index, parameter in enumerate(parameters)
+        }
+        referenced_parameters = frozenset(
+            parameter_indexes[match.group()]
+            for match in _IDENTIFIER.finditer(
+                lexical_source, value_span[0], value_span[1]
+            )
+            if match.group() in parameter_indexes
+        )
+        return cls(
+            name=source[name_node.start_byte : name_node.end_byte].decode("ascii"),
+            parameters=parameters,
+            referenced_parameter_indexes=referenced_parameters,
+            passthrough_parameter_index=_passthrough_parameter_index(
+                source,
+                value_span,
+                parameters,
+            ),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,12 +182,12 @@ def _recover_declaration_annotations(
         _mask_non_newlines(parse_source, source, start, end)
     recovered_source = bytes(parse_source)
     recovered_tree = parser.parse(recovered_source)
-    # Only retain masks in a valid declaration prefix, never in signatures or
-    # expressions swallowed by the original error node.
+    # Keep masks only in a valid prefix, never inside a signature or expression.
     root = recovered_tree.root_node
     nodes = iter(root.child(index) for index in range(root.child_count))
     node = next(nodes, None)
-    for start, end in spans:
+    repaired: set[_FunctionAnchor] = set()
+    for (start, end), expected in spans.items():
         while node is not None and node.end_byte <= start:
             node = next(nodes, None)
         declarator = (
@@ -153,12 +195,19 @@ def _recover_declaration_annotations(
         )
         if (
             node is not None
-            and node.type == "declaration"
             and not node.has_error
             and declarator is not None
             and end <= declarator.start_byte
         ):
-            continue
+            if expected is None and node.type == "declaration":
+                continue
+            if (
+                expected is not None
+                and node.type == "function_definition"
+                and declarator.type == "function_declarator"
+            ):
+                repaired.add(expected)
+                continue
         parse_source[start:end] = source[start:end]
     if parse_source == source:
         return source, original_tree
@@ -167,17 +216,61 @@ def _recover_declaration_annotations(
         recovered_tree = parser.parse(recovered_source)
     original_functions = _function_anchors(original_tree, source)
     recovered_functions = _function_anchors(recovered_tree, recovered_source)
-    if original_functions < recovered_functions:
+    # In a split definition the parser mistakes the parameter (e.g. void) for the name.
+    repaired_bodies = {body for _, _, body in repaired}
+    retained = {
+        anchor for anchor in original_functions if anchor[2] not in repaired_bodies
+    }
+    if repaired <= recovered_functions and retained < recovered_functions:
         return recovered_source, recovered_tree
     return source, original_tree
+
+
+def _split_function_annotation(
+    node: Any, source: bytes
+) -> tuple[_Span, _FunctionAnchor] | None:
+    """Recognize the C parser's split of 'void __annotation name(void) { ... }'."""
+    if node.type != "declaration":
+        return None
+    terminator = node.children[-1]
+    if terminator.type != ";" or not terminator.is_missing:
+        return None
+    marker = node.child_by_field_name("declarator")
+    if marker is None or marker.type != "identifier":
+        return None
+    token = source[marker.start_byte : marker.end_byte]
+    if not (token.startswith(b"__") or token.isupper()):
+        return None
+    function = node.next_named_sibling
+    if function is None or function.type != "function_definition":
+        return None
+    name = function.child_by_field_name("type")
+    params = function.child_by_field_name("declarator")
+    body = function.child_by_field_name("body")
+    if (
+        name is None
+        or name.type != "type_identifier"
+        or params is None
+        or params.type != "parenthesized_declarator"
+        or params.named_child_count != 1
+        or params.named_child(0).type != "identifier"
+        or body is None
+        or _skip_whitespace(source, marker.end_byte) != name.start_byte
+    ):
+        return None
+    return (marker.start_byte, marker.end_byte), (
+        name.start_byte,
+        name.end_byte,
+        body.start_byte,
+    )
 
 
 def _declaration_annotation_spans(
     tree: Any,
     source: bytes,
-) -> tuple[_Span, ...]:
+) -> dict[_Span, _FunctionAnchor | None]:
     lexical_source = _mask_c_comments_and_literals(source)
-    spans: list[_Span] = []
+    spans: dict[_Span, _FunctionAnchor | None] = {}
     root = tree.root_node
     for index in range(root.child_count):
         node = root.child(index)
@@ -186,6 +279,10 @@ def _declaration_annotation_spans(
             or not node.has_error
             or node.type not in {"declaration", "function_definition", "ERROR"}
         ):
+            continue
+        if split := _split_function_annotation(node, lexical_source):
+            span, anchor = split
+            spans[span] = anchor
             continue
         start, end = node.start_byte, node.end_byte
         brace_depth = 0
@@ -204,8 +301,8 @@ def _declaration_annotation_spans(
             invocation_end = invocation[0]
             following = _skip_whitespace(lexical_source, invocation_end)
             if _IDENTIFIER.match(lexical_source, following, end) is not None:
-                spans.append((match.start(), invocation_end))
-    return tuple(spans)
+                spans[match.start(), invocation_end] = None
+    return spans
 
 
 def _recover_macro_function_wrappers(
@@ -352,44 +449,11 @@ def _macro_function_definitions(
     for node in _walk_nodes(tree.root_node):
         if node.type != "preproc_function_def":
             continue
-        name_node = node.child_by_field_name("name")
-        parameters_node = node.child_by_field_name("parameters")
-        value_node = node.child_by_field_name("value")
-        if name_node is None or parameters_node is None or value_node is None:
-            continue
-        parameters = tuple(
-            source[child.start_byte : child.end_byte].decode("ascii")
-            for child in _walk_nodes(parameters_node)
-            if child.type == "identifier"
-        )
-        if not parameters or len(parameters) != len(set(parameters)):
-            continue
         if lexical_source is None:
             lexical_source = _mask_c_comments_and_literals(source)
-        value_span = (value_node.start_byte, value_node.end_byte)
-        parameter_indexes = {
-            parameter.encode("ascii"): parameter_index
-            for parameter_index, parameter in enumerate(parameters)
-        }
-        referenced_parameters = frozenset(
-            parameter_indexes[match.group()]
-            for match in _IDENTIFIER.finditer(
-                lexical_source, value_span[0], value_span[1]
-            )
-            if match.group() in parameter_indexes
-        )
-        definitions.append(
-            _MacroFunctionDefinition(
-                name=source[name_node.start_byte : name_node.end_byte].decode("ascii"),
-                parameters=parameters,
-                referenced_parameter_indexes=referenced_parameters,
-                passthrough_parameter_index=_passthrough_parameter_index(
-                    source,
-                    value_span,
-                    parameters,
-                ),
-            )
-        )
+        definition = _MacroFunctionDefinition.from_node(node, source, lexical_source)
+        if definition is not None:
+            definitions.append(definition)
     return tuple(definitions)
 
 
@@ -418,18 +482,25 @@ def _passthrough_parameter_index(
 
 def _mask_c_comments_and_literals(source: bytes) -> bytes:
     masked = bytearray(source)
+    for start, end in _c_comment_and_literal_spans(source):
+        _mask_non_newlines(masked, source, start, end)
+    return bytes(masked)
+
+
+def _c_comment_and_literal_spans(source: bytes) -> Iterator[_Span]:
     index = 0
-    while index < len(source):
+    while match := _COMMENT_OR_LITERAL.search(source, index):
+        index = match.start()
         if source.startswith(b"//", index):
             end = source.find(b"\n", index + 2)
             end = len(source) if end < 0 else end
-            _mask_non_newlines(masked, source, index, end)
+            yield index, end
             index = end
             continue
         if source.startswith(b"/*", index):
             closing = source.find(b"*/", index + 2)
             end = len(source) if closing < 0 else closing + 2
-            _mask_non_newlines(masked, source, index, end)
+            yield index, end
             index = end
             continue
         if source.startswith(b'R"', index):
@@ -442,7 +513,7 @@ def _mask_c_comments_and_literals(source: bytes) -> bytes:
                 closing = source.find(b")" + delimiter + b'"', opening + 1)
                 if closing >= 0:
                     end = closing + len(delimiter) + 2
-                    _mask_non_newlines(masked, source, index, end)
+                    yield index, end
                     index = end
                     continue
         if source[index] in {ord('"'), ord("'")}:
@@ -452,14 +523,15 @@ def _mask_c_comments_and_literals(source: bytes) -> bytes:
                 if source[end] == ord("\\"):
                     end = min(len(source), end + 2)
                     continue
+                if source[end] == ord("\n"):
+                    break
                 end += 1
                 if source[end - 1] == quote:
                     break
-            _mask_non_newlines(masked, source, index, end)
+            yield index, end
             index = end
             continue
         index += 1
-    return bytes(masked)
 
 
 def _mask_non_newlines(
@@ -613,8 +685,8 @@ def _render_macro_function_masks(
     return bytes(rendered)
 
 
-def _function_anchors(tree: Any, source: bytes) -> set[tuple[int, int, int]]:
-    anchors: set[tuple[int, int, int]] = set()
+def _function_anchors(tree: Any, source: bytes) -> set[_FunctionAnchor]:
+    anchors: set[_FunctionAnchor] = set()
     for node in _walk_nodes(tree.root_node):
         if node.type != "function_definition":
             continue

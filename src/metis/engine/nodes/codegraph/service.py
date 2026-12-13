@@ -25,6 +25,7 @@ from metis.engine.codegraph import CodeGraphReference
 from metis.engine.codegraph import CodeGraphResult
 from metis.engine.concurrency import _cancellation_checkpoint
 from metis.engine.concurrency import _validate_worker_limit
+from metis.engine.source.profile import ProfileFiles
 from metis.version import __version__ as METIS_VERSION
 
 from .annotations import CodeGraphConfiguration
@@ -68,6 +69,7 @@ class CodeGraphService:
             has_language_file_role=repository.has_language_file_role,
             source_for_path=repository.analysis_source_for_path,
             get_jobs=self._build_jobs.get,
+            get_profile_files=self._profile_files,
         )
         self._provider_factories = {
             normalize_provider_name(name): factory
@@ -83,6 +85,12 @@ class CodeGraphService:
         self._materialize_generation = 0
         self._last_materialization: CodeGraphReference | None = None
         self._lock = threading.RLock()
+
+    def _profile_files(self) -> ProfileFiles | None:
+        if self._repository.profiled_source_fingerprint is None:
+            return None
+        profile = self._repository.profiled_source
+        return profile.files if profile is not None else None
 
     def materialize(
         self,
@@ -106,7 +114,10 @@ class CodeGraphService:
                 if not advanced:
                     continue
                 completed = self._last_materialization
-                if completed is not None:
+                if (
+                    completed is not None
+                    and self._repository.profiled_source_fingerprint is None
+                ):
                     _replay_diagnostics(completed.diagnostics, diagnostic_callback)
                     return completed
             self._materialize_active = True

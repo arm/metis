@@ -26,6 +26,10 @@ def execute(invocation: NodeInvocation) -> NodeResult:
     codegraph = cast(CodeGraphReference | None, invocation.inputs["codegraph"])
     findings = combined.result
     payload = findings.model_dump(mode="python")
+    profile = invocation.context.repository.profiled_source_fingerprint
+    if profile is not None:
+        for group in payload["reviews"]:
+            group["profiled_source_fingerprint"] = profile
     sarif = SarifPayload.model_validate(generate_sarif(payload))
     result = NodeResult(
         {

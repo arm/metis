@@ -20,6 +20,7 @@ from metis.cli.review_checkpoints import stage_checkpoint_callback
 from metis.cli.utils import save_output
 from metis.engine import ExecutionGraphError
 from metis.engine import MetisEngine
+from metis.engine.capabilities.navigation import NavigationCapability
 from metis.engine.codegraph import CodeGraph
 from metis.engine.codegraph import FunctionNode
 from metis.engine.execution.contracts import NodeCallbacks
@@ -215,9 +216,7 @@ def test_simple_review_orders_results_by_selected_file(engine):
         "first.c",
         "second.c",
     ]
-    assert all(
-        "anchor_source_hash" not in call.args[0] for call in graph.review.call_args_list
-    )
+    assert all("source_map" not in call.kwargs for call in graph.review.call_args_list)
 
 
 def test_simple_review_uses_profile_bytes_and_anchors_raw_source(engine) -> None:
@@ -245,6 +244,16 @@ def test_simple_review_uses_profile_bytes_and_anchors_raw_source(engine) -> None
             raw_sources={target.name: raw},
             canonical_sources={target.name: canonical},
         )
+    )
+    navigation = NavigationCapability(
+        codebase_path=engine.codebase_path,
+        timeout_seconds=8,
+        max_chars=1024,
+        repository=engine.repository,
+    )
+    assert (
+        navigation.grep("risky|inactive_bug", target.name)
+        == "profiled.c:3:    risky();"
     )
     graph = engine._get_review_graph(None, None)
     graph.max_token_length = 20_000
@@ -297,18 +306,10 @@ def test_simple_review_uses_profile_bytes_and_anchors_raw_source(engine) -> None
 
     other = Path(engine.codebase_path) / "other.py"
     other.write_text("print('unchanged')\n", encoding="utf-8")
-    plugin = engine.repository.get_plugin_for_path(str(target))
-    language_for_path = engine.repository.get_language_name_for_path
-    engine.repository.get_plugin_for_path = lambda _path: plugin
-    engine.repository.get_language_name_for_path = lambda path: (
-        "python" if path == str(other) else language_for_path(path)
-    )
     other_graph = Mock()
     other_graph.review.return_value = None
-    service._review_file_standard(str(other), review_graph=other_graph)
-    other_request = other_graph.review.call_args.args[0]
-    assert other_request["snippet"] == "print('unchanged')\n"
-    assert "anchor_source_hash" not in other_request
+    assert service._review_file_standard(str(other), review_graph=other_graph) is None
+    other_graph.review.assert_not_called()
 
     review = graph.review
 

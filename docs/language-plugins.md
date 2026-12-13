@@ -229,6 +229,11 @@ When source bytes are returned, including `b""`, parse them instead of reading
 the filesystem so compilation-profile views are preserved. The provider must
 return an internally resolved `CodeGraphResult` for exactly the requested files.
 
+For parallel parsing, the optional [`get_profile_files()` callback](execution-graph.md#codegraph-provider-contract)
+gives access to the filtered files in the temporary directory.
+Use these files only during this build.
+For graph identifiers and diagnostics, use paths relative to the project root.
+
 Reachability requires deterministic CodeGraph semantics. External languages
 that support it expose semantics under the same language name:
 

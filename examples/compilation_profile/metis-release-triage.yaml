@@ -1,0 +1,30 @@
+# Use --interactive --include-triaged and run triage on an existing report.
+# Run only in the trusted build environment matching the release.
+llm_provider:
+  name: openai
+  model: gpt-6.1
+
+metis_engine:
+  execution:
+    inputs:
+      # The interactive triage command supplies the actual report.
+      sarif: {version: "2.1.0", runs: []}
+    stages:
+      initialize:
+        outputs:
+          profiled_source: compilation_profile.profiled_source
+        nodes:
+          compilation_profile: {max_concurrency: 4}
+      triage:
+        # Verify calls, bindings and settings against the active source.
+        depends_on: [initialize]
+        inputs:
+          sarif: $inputs.sarif
+        nodes:
+          triage: {capabilities: [navigation]}
+          result: {formats: [sarif], filename: results/release-triaged}
+    node_configuration:
+      initialize:
+        compilation_profile:
+          compile_commands_path: build/compile_commands.json
+          timeout_seconds: 60
