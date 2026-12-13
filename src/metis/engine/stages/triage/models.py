@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Annotated
 from typing import Any
 from typing import Literal
 
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
-from pydantic import constr
+from pydantic import StringConstraints
 from pydantic import model_validator
 from typing_extensions import NotRequired
 from typing_extensions import Required
@@ -55,6 +56,7 @@ class TriageRun:
 
 
 class TriageRequest(TypedDict):
+    profiled: NotRequired[bool]
     finding_message: Required[str]
     finding_file_path: Required[str]
     finding_line: Required[int]
@@ -96,29 +98,31 @@ class TriageState(TypedDict, total=False):
     source_observations: list[dict[str, Any]]
     decision_source: str
     decision_validation_errors: list[str]
+    evidence_coverage: dict[str, int]
     triage_model_status: str | None
+
+
+_Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class TriageDecisionModel(BaseModel):
     status: Literal["valid", "invalid", "inconclusive"] = Field(
         description="Whether the finding appears to be valid based on static evidence."
     )
-    reason: constr(strip_whitespace=True, min_length=1) = Field(
-        description="Short justification for the triage decision."
-    )
-    evidence: list[constr(strip_whitespace=True, min_length=1)] = Field(
+    reason: _Text = Field(description="Short justification for the triage decision.")
+    evidence: list[_Text] = Field(
         default_factory=list,
         description="Concrete evidence citations using file:line format.",
     )
-    resolution_chain: list[constr(strip_whitespace=True, min_length=1)] = Field(
+    resolution_chain: list[_Text] = Field(
         default_factory=list,
         description=(
             "Resolution hops from reported symbol/behavior to concrete code evidence."
         ),
     )
-    unresolved_hops: list[constr(strip_whitespace=True, min_length=1)] = Field(
+    unresolved_hops: list[_Text] = Field(
         default_factory=list,
-        description="Unresolved alias/wrapper/import/definition hops, if any.",
+        description="Material gaps that prevent a decision. Leave empty for supported or refuted findings.",
     )
 
     model_config = ConfigDict(extra="forbid")

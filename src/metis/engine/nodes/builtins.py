@@ -70,8 +70,17 @@ def build_builtin_execution(
 
     if ("initialize", "threat_model") in selected_nodes:
         registrations.append(threat_model_node.create_node(engine_config, repository))
+    source_initializer = None
     if ("initialize", "compilation_profile") in selected_nodes:
-        registrations.append(compilation_profile_node.create_node(repository))
+        source_initializer = compilation_profile_node.create_node(
+            repository,
+            full_profile=(
+                ("initialize", "codegraph") in selected_nodes
+                or ("review", "reachability") in selected_nodes
+                or "navigation" in configuration.selected_capabilities()
+            ),
+        )
+        registrations.append(source_initializer)
 
     simple_llm_review = None
     simple_review_selected = ("review", "simple_llm_review") in selected_nodes
@@ -141,6 +150,7 @@ def build_builtin_execution(
             triage_adjudicator=triage_service,
             triage_options=triage_options,
             registrations=registrations,
+            source_initializer=source_initializer,
         )
     except BaseException as exc:
         if triage_classifier is not None:

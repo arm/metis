@@ -1,0 +1,38 @@
+# Run in the project build environment with OPENAI_API_KEY set.
+# Only use a trusted compilation database. Metis runs the recorded compilers and wrappers.
+llm_provider:
+  name: openai
+  model: gpt-6.1
+
+metis_engine:
+  # Review only files with one active view in this build. Use a separate database per variant.
+  # Skip direct review of generated code. The preprocessor still reads generated headers.
+  review_code_exclude_paths:
+    - "build/"
+    - "cmake-build-*/"
+    - "out/"
+    - "CMakeFiles/"
+  execution:
+    inputs:
+      # For a focused review use {mode: file, target: src/main.c},
+      # {mode: dir, target: src} or {mode: patch, target: /path/to/applied.diff}.
+      review_request: {mode: code}
+    stages:
+      initialize:
+        outputs:
+          profiled_source: compilation_profile.profiled_source
+        nodes:
+          # One preprocessing pass per selected command. Keep original file and line references.
+          compilation_profile: {max_concurrency: 4}
+      review:
+        depends_on: [initialize]
+        nodes:
+          simple_llm_review: {}
+          finding_dedup: {}
+          result: {formats: [sarif]}
+    node_configuration:
+      initialize:
+        compilation_profile:
+          # Relative to the directory passed to --codebase-path.
+          compile_commands_path: build/compile_commands.json
+          timeout_seconds: 60

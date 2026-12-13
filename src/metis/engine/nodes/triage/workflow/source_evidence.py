@@ -3,18 +3,24 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+import re
 from collections.abc import Callable
 from io import StringIO
-import re
+from pathlib import Path
 from typing import Any
+from typing import TextIO
 
+from metis.engine.llm_runner import coerce_response_model
 from metis.engine.stages.triage.models import TriageDecisionModel
+from metis.engine.stages.triage.models import TriageState
 from metis.utils import resolve_path_within_root
 from metis.utils import source_lines
 
 
 class SourceEvidence:
+    response_model: type[TriageDecisionModel] = TriageDecisionModel
+    extra_instructions: tuple[str, ...] = ()
+
     def __init__(
         self,
         root: str | Path | None,
@@ -34,6 +40,18 @@ class SourceEvidence:
 
     def reset_tools(self) -> None:
         self.observed = {path: dict(lines) for path, lines in self.initial.items()}
+
+    def parse(self, raw: object) -> TriageDecisionModel | None:
+        self.errors = []
+        decision = coerce_response_model(raw, self.response_model)
+        if decision is None or self.validate(decision):
+            return None
+        return decision
+
+    def coverage(
+        self, decision: TriageDecisionModel, state: TriageState
+    ) -> dict[str, int]:
+        return {"resolved_hops": 0} if decision.unresolved_hops else {}
 
     def observe(self, name: str, arguments: dict[str, Any], output: str) -> None:
         if self.root is None or name not in {"sed", "cat", "grep"}:
@@ -86,7 +104,27 @@ class SourceEvidence:
                 (content, trims_whitespace)
             }
 
-    def validate(self, decision: TriageDecisionModel) -> list[str]:
+    def _citation(self, citation: str) -> tuple[Path, range] | None:
+        filename, separator, location = citation.rpartition(":")
+        match = re.fullmatch(r"([1-9][0-9]*)(?:-([1-9][0-9]*))?", location)
+        if self.root is None or not separator or not filename or match is None:
+            return None
+        try:
+            resolved = resolve_path_within_root(self.root, self.root / filename)
+            first = int(match[1])
+            last = int(match[2] or match[1])
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return resolved, range(first, last + 1)
+
+    def _open_source(self, path: Path, needed: set[int], *, collect: bool) -> TextIO:
+        if self._source_reader is not None:
+            return StringIO(self._source_reader(str(path)))
+        return path.open(encoding="utf-8", errors="ignore")
+
+    def validate(
+        self, decision: TriageDecisionModel, *, final: bool = False
+    ) -> list[str]:
         errors: list[str] = []
         if decision.status in {"valid", "invalid"}:
             if not decision.evidence:
@@ -96,29 +134,22 @@ class SourceEvidence:
         requested: dict[Path, dict[str, range]] = {}
         canonical: set[tuple[str, int, int]] = set()
         for citation in decision.evidence:
-            path, separator, location = citation.rpartition(":")
-            match = re.fullmatch(r"([1-9][0-9]*)(?:-([1-9][0-9]*))?", location)
-            if not separator or not path or match is None:
+            parsed = self._citation(citation)
+            if parsed is None:
                 errors.append(f"INVALID_CITATION:{citation}")
                 continue
-            try:
-                if self.root is None:
-                    raise ValueError("No codebase root")
-                resolved = resolve_path_within_root(self.root, self.root / path)
-                first = int(match[1])
-                last = int(match[2] or match[1])
-            except (OSError, RuntimeError, ValueError):
-                errors.append(f"INVALID_CITATION:{citation}")
-                continue
+            resolved, lines = parsed
+            first, last = lines.start, lines.stop - 1
             observed = self.observed.get(resolved, {})
             if (
                 last < first
                 or last - first + 1 > len(observed)
-                or any(line not in observed for line in range(first, last + 1))
+                or any(line not in observed for line in lines)
             ):
                 errors.append(f"UNOBSERVED_CITATION:{citation}")
                 continue
-            requested.setdefault(resolved, {})[citation] = range(first, last + 1)
+            requested.setdefault(resolved, {})[citation] = lines
+            assert self.root is not None
             relative_path = resolved.relative_to(self.root).as_posix()
             if relative_path.startswith("~") or relative_path[:1].isspace():
                 relative_path = f"./{relative_path}"
@@ -127,15 +158,13 @@ class SourceEvidence:
             needed = {line for lines in citations.values() for line in lines}
             final_line = max(needed)
             matched: set[int] = set()
+            nonblank: set[int] = set()
             try:
                 if not path.is_file():
                     raise OSError("Cited source is not a regular file")
-                source_input = (
-                    StringIO(self._source_reader(str(path)))
-                    if self._source_reader is not None
-                    else path.open(encoding="utf-8", errors="ignore")
-                )
-                with source_input as source:
+                with self._open_source(
+                    path, needed, collect=final and decision.status == "valid"
+                ) as source:
                     for line, content in enumerate(source, start=1):
                         if line in needed:
                             actual = content.removesuffix("\n")
@@ -147,6 +176,8 @@ class SourceEvidence:
                                 ]
                             ):
                                 matched.add(line)
+                                if actual.strip():
+                                    nonblank.add(line)
                         if line >= final_line:
                             break
             except (OSError, RuntimeError, ValueError):
@@ -157,6 +188,9 @@ class SourceEvidence:
             for citation, lines in citations.items():
                 if any(line not in matched for line in lines):
                     errors.append(f"SOURCE_CHANGED:{citation}")
+                elif nonblank.isdisjoint(lines):
+                    # The compiler profile blanks inactive branches at their original line numbers.
+                    errors.append(f"EMPTY_CITATION:{citation}")
         self.errors = errors
         if not errors:
             decision.evidence = [

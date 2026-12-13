@@ -16,7 +16,7 @@ the codebase root, including when the input path is absolute. Native grep may
 prefix relative paths with `./`.
 
 Navigation uses native `grep` and `find` when they support the required options.
-Profiled `grep` and missing or incompatible tools use the timeout-controlled
+With a profile, or if a tool or option is missing, Metis uses the time-limited
 Python fallback.
 
 The packaged graph grants navigation to `simple_llm_review` and `triage`.
@@ -51,10 +51,20 @@ Execution boundaries:
 - The configured timeout covers waiting for other subprocesses and traversal;
   timed-out searches are killed and drained. Returned text is clipped to the output limit.
 - Tool failures remain visible as errors rather than empty evidence.
-- With a compilation profile, reads, searches and triage citations use its
-  line-preserving views, including `.inc` and extensionless includes; inactive
-  lines are blanked. Ambiguous and unprofiled files remain raw reference context,
-  not proof of build reachability.
+- With a [compilation profile](../config/compilation_profile.md#release-scope),
+  navigation uses only the active source in the profile.
+  This can include `.inc` files and headers without an extension.
+  Metis replaces inactive bytes with spaces to keep the line numbers.
+
+  If the profile excludes a file, `cat` and `sed` return no text.
+  The `grep` command returns no matches. The `find_name` command does not show the path.
+  Triage rejects citations to the file.
+
+  Navigation uses the full database to examine calls between files.
+  Each search worker receives only the paths and hashes for that search.
+  For example, `grep` sends only one set of hashes for one file.
+  The worker reads one filtered file at a time in the temporary directory.
+  The results give paths relative to the project root.
 - Tool use retains the configured round limit and conversation history.
   Requests with an output schema finalize directly after the tool-round limit,
   without generating an intermediate plain-text answer. Other requests retain
@@ -70,10 +80,11 @@ Execution boundaries:
   is reserved. Graph review splits overflowing multi-function batches using its
   existing batch splitter; an overflowing single function remains incomplete.
 
-Patch review retains unified-diff hunk offsets and surrounding unchanged lines.
+With a profile, patch review keeps target offsets and active lines.
+Without a profile, it keeps the offsets and context lines from the unified diff.
 When a tool-assisted patch prompt cannot fit the whole original file, it omits
 that full-file context and uses the diff and navigation instead. Finding anchors
-still resolve against the full original source.
+identify locations in the applicable source file.
 
 Simple review reuses checkpoints only after replaying navigation reads and verifying
 unchanged evidence. See [checkpoint compatibility](../execution-graph.md#review-checkpoints-and-resume).

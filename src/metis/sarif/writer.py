@@ -5,6 +5,7 @@ from uuid import uuid4
 from uuid import uuid5
 from copy import deepcopy
 from contextlib import contextmanager
+from typing import Any
 from urllib.parse import quote
 
 from metis.json_io import sorted_json_records
@@ -129,7 +130,7 @@ def normalize_finding_ids(
             sorter.__exit__(None, None, None)
 
 
-RULES = [
+RULES: list[dict[str, Any]] = [
     {
         "id": "AI001",
         "name": "AiSecurityRisk",
@@ -203,7 +204,7 @@ def generate_sarif(
     """
 
     # Base SARIF structure
-    sarif = {
+    sarif: dict[str, Any] = {
         "version": SARIF_VERSION,
         "$schema": SARIF_SCHEMA,
         "runs": [
@@ -248,7 +249,12 @@ def iter_sarif_results(
     for review in reviews:
         file_path = review.get("file_path")
         artifact_uri = review.get("file") or file_path or "<unknown>"
-        lines = read_file_lines(file_path) if read_source and file_path else []
+        # A saved build review must not recover inactive lines from the checkout.
+        lines = (
+            read_file_lines(file_path)
+            if read_source and file_path and "profiled_source_fingerprint" not in review
+            else []
+        )
         source_available = bool(lines) and lines != ["<source unavailable>"]
         total_lines = len(lines) if source_available else 0
 

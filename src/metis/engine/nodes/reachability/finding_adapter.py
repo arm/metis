@@ -3,14 +3,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Mapping
 from typing import Any
 
 from metis.engine.nodes.codegraph.annotations import normalize_sink_type
 from metis.engine.nodes.reachability import VulnerabilityFinding
-from metis.engine.source import SourceMap
 from metis.severity import SEVERITY_PRIORITY
 from metis.utils import safe_int
+
+from .source_context import _source_map
 
 REACHABILITY_REASONING_METADATA_PREFIXES = (
     "Primary location:",
@@ -27,6 +29,7 @@ def finding_to_review_item(
     finding: VulnerabilityFinding,
     *,
     codebase_path: str,
+    source_for_path: Callable[[str], bytes | None] | None = None,
 ) -> dict[str, Any]:
     line_number = int(finding.primary_line)
     vtype = normalize_sink_type(finding.vulnerability_type)
@@ -35,7 +38,11 @@ def finding_to_review_item(
         str(finding.description).strip() or f"{vtype.replace('_', ' ')} in {primary_fn}"
     )
     primary_file = finding.primary_file
-    smap = SourceMap.for_file(codebase_path, primary_file) if primary_file else None
+    smap = (
+        _source_map(codebase_path, primary_file, source_for_path)
+        if primary_file
+        else None
+    )
     item = {
         "id": finding.id,
         "issue": issue,

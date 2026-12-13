@@ -5,8 +5,13 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 
 import pathspec
 from llama_index.core.node_parser import SentenceSplitter
@@ -18,6 +23,10 @@ from .runtime import EngineConfig
 from .runtime import EngineState
 from .source import ProfiledSourceArtifact
 from .source import SourceView
+from .source.profile import ProfileFiles
+
+if TYPE_CHECKING:
+    from .stages.review.models import ReviewCommand
 
 logger = logging.getLogger("metis")
 
@@ -28,6 +37,12 @@ def _matches_suffix_pattern(name: str, pattern: str) -> bool:
     if pattern.count("*") != 1 or not pattern.endswith("*"):
         return False
     return pattern[:-1] in name
+
+
+@dataclass(slots=True)
+class _SourceScope:
+    request: ReviewCommand | None = None
+    profile: ProfiledSourceArtifact | None = None
 
 
 class EngineRepository:
@@ -41,60 +56,76 @@ class EngineRepository:
             str, tuple[tuple[str, ...], pathspec.GitIgnoreSpec]
         ] = {}
         self._review_path_lock = Lock()
-        self._profiled_source: ProfiledSourceArtifact | None = None
+        self._installed = _SourceScope()
+        self._sources = ContextVar("metis_sources", default=self._installed)
+
+    @contextmanager
+    def source_scope(self, request: ReviewCommand | None) -> Iterator[None]:
+        # Node and job threads inherit this execution's mutable slot via copy_context.
+        scope = _SourceScope(request)
+        token = self._sources.set(scope)
+        try:
+            yield
+        finally:
+            self._sources.reset(token)
+            if scope.profile is not None:
+                scope.profile.close()
+
+    @property
+    def review_request(self) -> ReviewCommand | None:
+        return self._sources.get().request
 
     def install_profiled_source(self, artifact: ProfiledSourceArtifact) -> None:
-        self._profiled_source = artifact
+        if (
+            isinstance(artifact.raw_sources, ProfileFiles)
+            and artifact.raw_sources.root != Path(self._config.codebase_path).resolve()
+        ):
+            raise ValueError("Profiled source belongs to a different codebase")
+        scope = self._sources.get()
+        previous, scope.profile = scope.profile, artifact
+        if previous is not None and previous is not artifact:
+            previous.close()
+
+    def close(self) -> None:
+        scope = self._sources.get()
+        if scope.profile is not None:
+            scope.profile.close()
+            scope.profile = None
 
     @property
     def profiled_source(self) -> ProfiledSourceArtifact | None:
-        return self._profiled_source
+        return self._sources.get().profile or self._installed.profile
 
     @property
     def profiled_source_fingerprint(self) -> str | None:
-        artifact = self._profiled_source
+        artifact = self.profiled_source
         return artifact.reference.fingerprint if artifact is not None else None
 
     def source_view_for_path(
         self, path: str, *, require_language_match: bool = True
     ) -> SourceView | None:
-        artifact = self._profiled_source
-        if artifact is None or (
+        """Only an absent profile permits callers to fall back to the filesystem."""
+        artifact = self.profiled_source
+        if artifact is None:
+            return None
+        view = artifact.view_for_path(self._config.codebase_path, path)
+        if view is None or (
             require_language_match
             and self.get_language_name_for_path(path) not in artifact.languages
         ):
-            return None
-        view = artifact.view_for_path(self._config.codebase_path, path)
-        if view is not None:
-            try:
-                current = resolve_path_within_root(
-                    self._config.codebase_path,
-                    path,
-                ).read_bytes()
-            except OSError as exc:
-                raise RuntimeError(
-                    f"Unable to verify profiled source {path!r}"
-                ) from exc
-            if current != view.raw:
-                raise RuntimeError(
-                    f"Profiled source changed after initialization: {path}"
-                )
-            return view
-        return SourceView(b"", b"")
+            return SourceView(b"", b"")
+        return view
 
     def source_profile_applies_to_path(self, path: str) -> bool:
-        artifact = self._profiled_source
+        artifact = self.profiled_source
         return (
             artifact is not None
             and self.get_language_name_for_path(path) in artifact.languages
         )
 
     def analysis_source_for_path(self, path: str) -> bytes | None:
-        if self.source_view_for_path(path) is None:
-            return None
-        artifact = self._profiled_source
-        assert artifact is not None
-        return artifact.analysis_for_path(self._config.codebase_path, path) or b""
+        view = self.source_view_for_path(path)
+        return view.canonical if view is not None else None
 
     def get_plugin_for_extension(self, extension):
         registry = self._config.language_registry
@@ -118,6 +149,10 @@ class EngineRepository:
         return None
 
     def get_language_name_for_path(self, path: str) -> str | None:
+        if (profile := self.profiled_source) is not None:
+            language = profile.language_for_path(self._config.codebase_path, path)
+            if language is not None:
+                return language
         registry = self._config.language_registry
         if registry is not None:
             return registry.language_name_for_path(path)
@@ -261,7 +296,29 @@ class EngineRepository:
             return []
         metisignore_spec = self.load_metisignore()
         generated_paths = generated_artifact_paths(self._config.codebase_path)
-        file_list = []
+        return [
+            path
+            for path in self._source_paths(base_path, relative_base)
+            if (not generated_paths or Path(path).resolve() not in generated_paths)
+            and self.is_code_file_selected(
+                path,
+                include_suffixed_sources=include_suffixed_sources,
+                metisignore_spec=metisignore_spec,
+                apply_review_filters=apply_review_filters,
+            )
+        ]
+
+    def _source_paths(self, base_path: str, relative_base: Path) -> Iterator[str]:
+        profile = self.profiled_source
+        if profile is not None:
+            checkout = Path(self._config.codebase_path).absolute()
+            for name in sorted(profile.canonical_sources):
+                relative = Path(name)
+                if relative.is_relative_to(relative_base) and not any(
+                    part.casefold() == ".metis" for part in relative.parts
+                ):
+                    yield str(checkout / relative)
+            return
         for root, directories, files in os.walk(
             base_path, onerror=self.handle_discovery_error
         ):
@@ -269,18 +326,7 @@ class EngineRepository:
                 name for name in directories if name.casefold() != ".metis"
             ]
             for file in files:
-                full_path = os.path.join(root, file)
-                if generated_paths and Path(full_path).resolve() in generated_paths:
-                    continue
-                if not self.is_code_file_selected(
-                    full_path,
-                    include_suffixed_sources=include_suffixed_sources,
-                    metisignore_spec=metisignore_spec,
-                    apply_review_filters=apply_review_filters,
-                ):
-                    continue
-                file_list.append(full_path)
-        return file_list
+                yield os.path.join(root, file)
 
     def is_code_file_selected(
         self,
@@ -301,7 +347,16 @@ class EngineRepository:
                 return False
         except ValueError:
             return False
+        rel_path = self.normalize_match_path(full_path)
+        profile = self.profiled_source
+        if (
+            profile is not None
+            and Path(rel_path).as_posix() not in profile.canonical_sources
+        ):
+            return False
         if not os.path.isfile(full_path):
+            if profile is not None:
+                raise FileNotFoundError(f"Profiled source disappeared: {rel_path}")
             return False
         if include_suffixed_sources:
             registry = self._config.language_registry
@@ -319,7 +374,6 @@ class EngineRepository:
             return False
         if metisignore_spec is None:
             metisignore_spec = self.load_metisignore()
-        rel_path = self.normalize_match_path(full_path)
         if metisignore_spec and metisignore_spec.match_file(rel_path):
             return False
         if not apply_review_filters:

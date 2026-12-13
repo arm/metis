@@ -13,6 +13,7 @@ from .models import CodeGraph
 
 if TYPE_CHECKING:
     from metis.engine.execution.contracts import NodeJobs
+    from metis.engine.source.profile import ProfileFiles
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +67,7 @@ class CodeGraphProviderContext:
     has_language_file_role: Callable[[str, str], bool]
     source_for_path: Callable[[str], bytes | None] | None = None
     get_jobs: Callable[[], tuple[NodeJobs, int] | None] | None = None
+    get_profile_files: Callable[[], ProfileFiles | None] | None = None
 
 
 CodeGraphProviderFactory = Callable[

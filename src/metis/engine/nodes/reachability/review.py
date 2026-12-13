@@ -366,6 +366,7 @@ class ReachabilityReviewService:
             group_findings_as_reviews(
                 analysis.findings,
                 codebase_path=self._config.codebase_path,
+                source_for_path=self._repository.analysis_source_for_path,
             ),
             analysis,
         )
@@ -406,6 +407,7 @@ class ReachabilityReviewService:
                 "reviews": reviews_for_findings(
                     analysis.findings,
                     codebase_path=self._config.codebase_path,
+                    source_for_path=self._repository.analysis_source_for_path,
                 ),
             },
             analysis,

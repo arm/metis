@@ -935,6 +935,48 @@ def test_c_codegraph_recovers_generic_macro_wrapped_function_definitions(tmp_pat
     ]
 
 
+@pytest.mark.parametrize("annotation", ["__preserve_symbol", "PROJECT_ENTRY_ATTRIBUTE"])
+def test_c_recovers_an_annotated_function_without_moving_its_body(tmp_path, annotation):
+    source = tmp_path / "startup.c"
+    text = (
+        "static void before(void) {}\r\n"
+        f"void {annotation} /* entry */\r\nReset_Handler(void)\r\n"
+        "{\r\n    before();\r\n}\r\n"
+        "void after(void) { Reset_Handler(); }\r\n"
+    ).encode()
+    source.write_bytes(text)
+    marker = annotation.encode()
+    parsed = TreeSitterRuntime("c").parse_file(str(tmp_path), source.name)
+    assert parsed.parse_source == text.replace(marker, b" " * len(marker))
+    assert not parsed.tree.root_node.has_error
+    assert source.read_bytes() == text
+    service = _codegraph_service(str(tmp_path), files=(str(source),))
+    graph = service.load(service.materialize())
+    entry = graph.get_node("startup.c::Reset_Handler")
+    assert entry.start_byte == text.index(b"void " + marker)
+    assert entry.resolved_calls == ["startup.c::before"]
+    assert graph.get_node("startup.c::after").resolved_calls == [entry.unique_name]
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "int __preserve_symbol; void other(void) {}",
+        "void __preserve_symbol(void) {}",
+        "int ordinary_variable_name\nother(void) {}",
+        "int __missing_semicolon\nvoid other(void) {}",
+        "void __preserve_symbol other(void);",
+    ],
+)
+def test_c_does_not_erase_identifiers_to_manufacture_a_definition(
+    tmp_path, declaration
+):
+    source = (declaration + "\nvoid unrelated(void) { int x = ; }\n").encode()
+    parsed = TreeSitterRuntime("c").parse_file(str(tmp_path), "unit.c", source=source)
+    assert parsed.parse_source == source
+    assert parsed.tree.root_node.has_error
+
+
 @pytest.mark.parametrize(
     "body",
     (

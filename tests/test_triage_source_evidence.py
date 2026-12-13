@@ -4,6 +4,7 @@
 import pytest
 
 from metis.engine.capabilities.navigation import NavigationCapability
+from metis.engine.nodes.triage.workflow.applicability import ProfiledSourceEvidence
 from metis.engine.nodes.triage.workflow.source_evidence import SourceEvidence
 from metis.engine.stages.triage.models import TriageDecisionModel
 
@@ -125,6 +126,26 @@ def test_source_evidence_rejects_source_changes_and_read_failures(
         lambda *_args, **_kwargs: pytest.fail("must not open non-regular source"),
     )
     assert ledger.validate(_decision("a.py:1")) == ["SOURCE_UNAVAILABLE:a.py:1"]
+
+
+@pytest.mark.parametrize("status", ["valid", "invalid"])
+def test_blank_profile_lines_cannot_confirm_or_refute_a_claim(tmp_path, status):
+    (tmp_path / "file.c").write_text("hidden();\nactive();\n")
+    ledger = ProfiledSourceEvidence(
+        tmp_path, [], source_reader=lambda _: "         \nactive();\n"
+    )
+    ledger.observe("cat", {"path": "file.c"}, "1:          \n2: active();")
+    assert ledger.validate(_decision("file.c:1", status)) == ["EMPTY_CITATION:file.c:1"]
+    assert ledger.validate(_decision("file.c:1-2", status)) == []
+
+
+def test_profiled_evidence_never_falls_back_to_raw_source(tmp_path):
+    (tmp_path / "file.c").write_text("active();\n")
+    ledger = ProfiledSourceEvidence(tmp_path, [], source_reader=None)
+    ledger.observe("cat", {"path": "file.c"}, "1: active();")
+    assert ledger.validate(_decision("file.c:1", "invalid")) == [
+        "SOURCE_UNAVAILABLE:file.c:1"
+    ]
 
 
 def test_source_evidence_discards_tool_only_lines_before_prompt_only_fallback(tmp_path):

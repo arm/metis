@@ -74,6 +74,7 @@ class ExecutionGraphService:
         triage_adjudicator: TriageAdjudicator | None,
         triage_options: TriageOptions,
         registrations: Iterable[NodeRegistration],
+        source_initializer: NodeRegistration | None = None,
         entry_points: tuple[metadata.EntryPoint, ...] | None = None,
     ) -> None:
         self.configuration = configuration
@@ -95,6 +96,13 @@ class ExecutionGraphService:
         self._plans: dict[StageName, StagePlan] = {}
         self._contracts = configuration.stage_contracts()
         self._validate_configuration(catalog, capabilities)
+        self._source_initializer = None
+        if source_initializer is not None:
+            self._source_initializer = next(
+                node
+                for node in self._plans["initialize"].nodes
+                if node.registration is source_initializer
+            )
         self._node_executor = ThreadPoolExecutor(
             max_workers=engine_config.max_active_nodes,
             thread_name_prefix="metis-node",
@@ -260,10 +268,41 @@ class ExecutionGraphService:
         overrides: Mapping[StageName, Mapping[str, Any]] | None = None,
         output=None,
     ) -> ExecutionResult:
-        with self._execution_scope(stage_order) as cancellation:
+        request = None
+        if "review" in stage_order:
+            request = (
+                (overrides or {})
+                .get("review", {})
+                .get("request", self._inputs.review_request)
+            )
+        with (
+            self._execution_scope(stage_order) as cancellation,
+            self._repository.source_scope(request),
+        ):
             outputs: dict[str, Any] = {}
             diagnostics: list[ExecutionDiagnostic] = []
             status = ExecutionStatus.OK
+            # Direct commands can replace stage inputs, but still need the source view.
+            initializer = self._source_initializer
+            if initializer is not None and "initialize" not in stage_order:
+                if initializer.dependencies:
+                    raise ValueError(
+                        f"Source initializer {initializer.name!r} has dependencies. "
+                        "Run the configured graph with Initialize."
+                    )
+                prepared = run_stage(
+                    "initialize",
+                    StagePlan((initializer,), {}, {}),
+                    self._context(
+                        "initialize", callbacks=callbacks, cancellation=cancellation
+                    ),
+                    {},
+                    executor=self._node_executor,
+                )
+                if prepared.status is ExecutionStatus.ERROR:
+                    return ExecutionResult(prepared.status, {}, prepared.diagnostics)
+                diagnostics.extend(prepared.diagnostics)
+                status = prepared.status
             for stage_name in stage_order:
                 if cancellation.is_set():
                     raise CancelledError("Execution was cancelled")

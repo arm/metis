@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import cast
 
 from pydantic import BaseModel
@@ -10,13 +11,14 @@ from pydantic import ConfigDict
 from pydantic import Field
 
 from metis import runlog
+from metis.engine.execution.contracts import ExecutionDiagnostic
 from metis.engine.execution.contracts import NodeInvocation
 from metis.engine.execution.contracts import NodeRegistration
 from metis.engine.execution.contracts import NodeResult
 from metis.engine.repository import EngineRepository
 from metis.engine.source import ProfiledSourceReference
 
-from .database import load_compilation_database
+from .selection import review_database
 from .service import build_profiled_source
 
 
@@ -27,26 +29,30 @@ class CompilationProfileConfiguration(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-def create_node(repository: EngineRepository) -> NodeRegistration:
+def create_node(
+    repository: EngineRepository, *, full_profile: bool = True
+) -> NodeRegistration:
     def execute(invocation: NodeInvocation) -> NodeResult:
         configuration = cast(CompilationProfileConfiguration, invocation.configuration)
-        database = load_compilation_database(
-            codebase_path=invocation.context.codebase_path,
-            compile_commands_path=configuration.compile_commands_path,
-            include_source=lambda path: (
-                repository.get_language_name_for_path(path) in {"c", "cpp"}
-            ),
+        database, targets = review_database(
+            repository,
+            Path(invocation.context.codebase_path).expanduser().resolve(),
+            configuration.compile_commands_path,
+            full_profile=full_profile,
         )
-        if not database.units:
-            raise ValueError("Compilation database contains no C/C++ units")
         artifact = build_profiled_source(
             codebase_path=invocation.context.codebase_path,
             database=database,
+            targets=targets,
             timeout_seconds=configuration.timeout_seconds,
             jobs=invocation.context.jobs,
             progress_callback=invocation.context.report_progress,
         )
-        repository.install_profiled_source(artifact)
+        try:
+            repository.install_profiled_source(artifact)
+        except BaseException:
+            artifact.close()
+            raise
         runlog.event(
             "artifact",
             {
@@ -54,7 +60,20 @@ def create_node(repository: EngineRepository) -> NodeRegistration:
                 "payload": artifact.reference,
             },
         )
-        return NodeResult({"profiled_source": artifact.reference})
+        diagnostics: tuple[ExecutionDiagnostic, ...] = ()
+        if count := artifact.reference.ambiguous_files:
+            noun = "file" if count == 1 else "files"
+            diagnostics = (
+                ExecutionDiagnostic(
+                    "compilation_profile.ambiguous_files",
+                    f"Skipped {count} {noun} with conflicting build variants. "
+                    "Review each variant separately to cover them.",
+                    "warning",
+                ),
+            )
+        return NodeResult(
+            {"profiled_source": artifact.reference}, diagnostics=diagnostics
+        )
 
     return NodeRegistration(
         name="compilation_profile",

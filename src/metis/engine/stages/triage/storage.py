@@ -72,11 +72,9 @@ class TriageStore:
     ) -> None:
         if destination is not None:
             Path(destination).parent.mkdir(parents=True, exist_ok=True)
-        self._json = None
-        self._updates = None
         self._codebase_path = codebase_path
+        self._json = JsonSnapshot(source)
         try:
-            self._json = JsonSnapshot(source)
             self.directory = self._json.directory
             self.is_review = Path(
                 source
@@ -94,7 +92,7 @@ class TriageStore:
                 self._normalize_review()
             self._updates = JsonJournal(self._decisions)
         except BaseException:
-            self.close()
+            self._json.close()
             raise
 
     def __enter__(self) -> TriageStore:
@@ -105,18 +103,20 @@ class TriageStore:
 
     def close(self) -> None:
         try:
-            if self._updates is not None:
-                self._updates.close()
+            self._updates.close()
         finally:
-            if self._json is not None:
-                self._json.close()
+            self._json.close()
 
     def _validate(self) -> None:
         has_array = False
         version = None
         metadata = {}
         group_count = 0
-        fields = ("file", "file_path") if self.is_review else ("name", "fullName")
+        fields = (
+            ("file", "file_path", "profiled_source_fingerprint")
+            if self.is_review
+            else ("name", "fullName")
+        )
         field_prefix = (
             (self._root, None)
             if self.is_review

@@ -123,7 +123,13 @@ class ReviewOutput:
     def flush(self):
         return self._journal.flush()
 
-    def publish(self, records=None, *, check_cancelled=lambda: None):
+    def publish(
+        self,
+        records=None,
+        *,
+        check_cancelled=lambda: None,
+        profiled_source_fingerprint: str | None = None,
+    ):
         check_cancelled()
         limit = self.flush()
         summary_limit = self._summaries.flush() if self._summaries is not None else 0
@@ -170,10 +176,15 @@ class ReviewOutput:
                                     written += 1
                                     yield {**record["finding"], "id": record["id"]}
 
-                        yield {
+                        group = {
                             "reviews": findings() if sarif else JsonArray(findings()),
                             **first["group"],
                         }
+                        if profiled_source_fingerprint is not None:
+                            group["profiled_source_fingerprint"] = (
+                                profiled_source_fingerprint
+                            )
+                        yield group
 
                 if sarif:
                     payload = generate_sarif({"reviews": []})

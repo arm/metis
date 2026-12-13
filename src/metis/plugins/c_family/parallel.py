@@ -19,6 +19,7 @@ import os
 import signal
 
 from metis.engine.concurrency import _cancellation_checkpoint
+from metis.engine.source.profile import ProfileFiles
 
 if TYPE_CHECKING:
     from multiprocessing.pool import Pool
@@ -26,7 +27,9 @@ if TYPE_CHECKING:
     from .codegraph import ParsedFileGraph
 
 _BATCH_TIMEOUT_SECONDS = 300
-_FileEntry = tuple[str, str, str | None, frozenset[str], bytes | None]
+_FileEntry = tuple[
+    str, str, str | None, frozenset[str], bytes | tuple[Path, str] | None
+]
 
 
 def _init_worker() -> None:
@@ -48,6 +51,7 @@ def parse_files_in_parallel(
     folders: dict[str, list[_FileEntry]] = defaultdict(list)
     weights: dict[str, int] = defaultdict(int)
     result: dict[str, ParsedFileGraph] = {}
+    profile = context.get_profile_files() if context.get_profile_files else None
     for path in files:
         _cancellation_checkpoint()
         relative = os.path.relpath(
@@ -60,11 +64,12 @@ def parse_files_in_parallel(
                 for role in ("source", "header")
                 if context.has_language_file_role(relative, role)
             )
-            source = (
-                context.source_for_path(path)
-                if context.source_for_path is not None
-                else None
-            )
+            # A batch must not hold the contents of every translation unit in RAM.
+            source: bytes | tuple[Path, str] | None = None
+            if profile is not None:
+                source = (profile.root, profile.hashes[relative])
+            elif context.source_for_path is not None:
+                source = context.source_for_path(path)
         except CancelledError:
             raise
         except Exception as exc:
@@ -173,13 +178,21 @@ def _parse_files(
     from .codegraph import CFamilyTreeSitterExtractor
     from .codegraph import ParsedFileGraph
 
-    metadata = {}
-    for path, relative, *facts in entries:
-        metadata[path] = metadata[relative] = facts
+    metadata: dict[str, _FileEntry] = {}
+    for entry in entries:
+        metadata[entry[0]] = metadata[entry[1]] = entry
+
+    def source_for_path(path: str) -> bytes | None:
+        _, relative, _, _, source = metadata[path]
+        if isinstance(source, tuple):
+            root, digest = source
+            return ProfileFiles.read_verified(root, relative, digest)
+        return source
+
     context = CodeGraphProviderContext(
-        get_language_name_for_path=lambda path: metadata[path][0],
-        has_language_file_role=lambda path, role: role in metadata[path][1],
-        source_for_path=lambda path: metadata[path][2],
+        get_language_name_for_path=lambda path: metadata[path][2],
+        has_language_file_role=lambda path, role: role in metadata[path][3],
+        source_for_path=source_for_path,
     )
     extractor = CFamilyTreeSitterExtractor(context)
     result = {}

@@ -216,7 +216,7 @@ def test_triage_user_prompt_includes_language_navigation_guidance():
         (
             "valid",
             "The index is not validated before use. This is not a false positive.",
-            ["FLOW_SINK_NOT_FOUND", "MACRO_DEFINITION_UNRESOLVED:PROJECT_STACK_ALLOC"],
+            [],
         ),
         ("invalid", "Unknown inputs are rejected by the caller.", []),
         ("inconclusive", "I cannot determine the input contract.", ["caller missing"]),
@@ -266,6 +266,32 @@ def test_triage_preserves_structured_verdict_regardless_of_prose(
     )
     assert final_state["decision_status"] == result["status"]
     assert final_state["decision_evidence"] == result["evidence"]
+
+
+@pytest.mark.parametrize("status", ["valid", "invalid", "inconclusive"])
+def test_material_gaps_keep_the_verdict_inconclusive(
+    source_workflow, triage_request, monkeypatch, status
+):
+    decision = TriageDecisionModel(
+        status=status,
+        reason="The caller's checks are unknown.",
+        evidence=["a.c:2"],
+        resolution_chain=["Inspected the access."],
+        unresolved_hops=["Caller checks are unknown"],
+    )
+    monkeypatch.setattr(
+        source_workflow, "_invoke_triage_model", Mock(return_value=decision)
+    )
+    result = source_workflow.triage(triage_request)
+    assert result["status"] == "inconclusive"
+    assert result["evidence"] == ["a.c:2"]
+    assert "Caller checks are unknown" in result["unresolved_hops"]
+    if status == "inconclusive":
+        assert result["decision_source"] == "model"
+        assert result["missing_evidence"] == decision.unresolved_hops
+    else:
+        assert result["decision_source"] == "validation_failure"
+        assert result["missing_evidence"] == ["resolved_hops"]
 
 
 @pytest.mark.parametrize(

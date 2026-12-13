@@ -39,6 +39,9 @@ retrieval errors. Retrieved passages are context candidates rather than proof;
 review remains grounded in the current source and concrete file-and-line
 evidence.
 
+Simple Review does not use `index_search` with a compilation profile.
+The index cannot show which lines are active in the selected build.
+
 ## Explicit indexing inputs
 
 `engine.indexing.count_index_items()` and

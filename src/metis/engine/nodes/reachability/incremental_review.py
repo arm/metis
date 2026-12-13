@@ -39,6 +39,7 @@ from metis.engine.nodes.simple_llm_review.schema import ReviewIssueModel
 from metis.engine.nodes.simple_llm_review.schema import review_schema_prompt
 from metis.engine.prompt_catalog import get_engine_prompts
 from metis.engine.source import SourceMap
+from metis.engine.source import SourceView
 from metis.engine.threat_context_retrieval import get_threat_model_context
 from metis.engine.threat_context_retrieval import threat_model_prompt_sections
 from metis.engine.tools.navigation import navigation_model_tools
@@ -859,7 +860,7 @@ class IncrementalGraphReviewer:
             for item in discovery_response.reviews
             if item.confidence > 0.0
         )
-        source_maps: dict[tuple[str, bytes, bytes], SourceMap] = {}
+        source_maps: dict[tuple[str, SourceView], SourceMap] = {}
         for item in reviews:
             anchored = self._review_anchor(packet, item, source_maps=source_maps)
             if anchored is None:
@@ -880,7 +881,7 @@ class IncrementalGraphReviewer:
         packet: _FrontierPacket,
         item: dict[str, Any],
         *,
-        source_maps: dict[tuple[str, bytes, bytes], SourceMap] | None = None,
+        source_maps: dict[tuple[str, SourceView], SourceMap] | None = None,
     ) -> tuple[FunctionNode, Any] | None:
         source_view = self._repository.source_view_for_path(packet.file_path)
         if source_view is None:
@@ -888,7 +889,7 @@ class IncrementalGraphReviewer:
                 self._config.codebase_path, packet.file_path
             )
         else:
-            source_key = (packet.file_path, source_view.canonical, source_view.raw)
+            source_key = (packet.file_path, source_view)
             source_map = (
                 source_maps.get(source_key) if source_maps is not None else None
             )
@@ -897,6 +898,7 @@ class IncrementalGraphReviewer:
                     packet.file_path,
                     source_view.canonical,
                     anchor_source=source_view.raw,
+                    language=source_view.language,
                 )
                 if source_maps is not None:
                     source_maps.clear()
@@ -952,7 +954,7 @@ class IncrementalGraphReviewer:
                 tuple[finding_admission._GroundedNecessaryAlternative, ...],
             ]
         ] = []
-        source_maps: dict[tuple[str, bytes, bytes], SourceMap] = {}
+        source_maps: dict[tuple[str, SourceView], SourceMap] = {}
         call_result_entries = _packet_call_result_entries(packet)
         for review_index, raw_item in enumerate(reviews):
             item = dict(raw_item)

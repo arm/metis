@@ -135,10 +135,16 @@ overridden explicitly. Quote YAML names such as `on`, `off`, `yes`, and `no`.
 - `index` builds the configured repository index when explicitly included in
   the graph. The packaged graph omits it.
 
-- [`compilation_profile`](config/compilation_profile.md) optionally runs before
-  `codegraph`. It uses a C/C++ compilation database and the recorded compiler
-  preprocessor to install an active-line source view. `codegraph` then builds
-  the usual Tree-sitter graph from that view.
+- [`compilation_profile`](config/compilation_profile.md) starts the C or C++
+  preprocessor for each [selected command](config/compilation_profile.md#which-commands-run).
+  Metis writes filtered copies to a private temporary directory.
+  Simple Review reads these copies when necessary.
+  The optional `codegraph` node uses the same copies for Tree-sitter.
+  Review and navigation cannot read files that the profile excludes.
+
+  The output reference contains file counts and hashes.
+  Metis deletes the directory after each execution.
+  This also occurs after an error or cancellation.
 
 Enable index construction by adding it to `initialize`. The example below is
 an Initialize fragment; because a project execution section replaces the
@@ -245,6 +251,11 @@ Analysis or deduplication failures raise `ExecutionGraphError` from
 
 `result` validates and publishes the finalized review before generating SARIF.
 Canonical findings and SARIF share normalized, unique IDs for triage annotation matching.
+
+With a compilation profile, each file group in the JSON report contains
+`profiled_source_fingerprint`. A SARIF export uses the recorded source snippet
+for each finding. Metis does not read adjacent inactive lines from the project files.
+
 Its `formats` list declares
 the representations written for that execution. Every listed format is saved.
 Review publishes canonical `findings` for JSON, HTML, and CSV renderers and
@@ -351,7 +362,10 @@ packaged `metis.yaml`:
 Every review of that codebase automatically reuses compatible records,
 independent of its output filename. A changed source, prompt, threat-model
 context, model setting, Metis version, response schema, or chunk plan produces a
-different record key and reruns that work. Simple reviews replay navigation reads;
+different record key and reruns that work.
+
+For files and patches, Simple Review includes the profile fingerprint in the key.
+Simple Review repeats the navigation commands because
 failed reads or changes to evidence or tool settings prevent reuse. Simple reviews
 with Index or unknown tools, and reachability reviews with model tools, bypass
 answer checkpoints.
@@ -400,6 +414,12 @@ optional CodeGraph input covers the reported file, deterministic function and
 call relationships are included in that evidence. The same node handles
 unsupported files and standalone triage runs without a CodeGraph. Triage never
 materializes a graph itself.
+
+For `valid` and `invalid`, the model must give source citations and a
+resolution chain. If a necessary step is unknown, the status is `inconclusive`.
+With a profile, Metis also examines production calls, triggers and settings
+before it accepts `valid`. To examine a saved report again, refer to
+[Profiled release triage](triage-flow.md#profiled-release-triage).
 
 Normal review-to-triage execution does not deduplicate twice: `triage` receives
 SARIF generated from the `FinalReviewRun` already produced by `finding_dedup`.
@@ -457,6 +477,10 @@ topological order as full graph execution; unrelated stages are skipped. Explici
 inputs supplied to direct triage satisfy its data bindings, while declared control
 dependencies still run. Resolved contracts and topology are owned by the engine;
 mutating the caller's configuration after construction does not change execution.
+
+If a direct review or triage command bypasses Initialize, Metis starts the
+configured `compilation_profile` node before it reads the source.
+If the node depends on other nodes, start the full graph with Initialize.
 
 An `ERROR` stage stops later stages. Its result retains outputs from earlier
 completed stages and non-error same-stage nodes when exposed by configured stage
@@ -1072,6 +1096,16 @@ those profiled bytes; read the filesystem only when it is absent or returns
 `None`.
 Optional `get_jobs()` returns `(NodeJobs, effective_max_concurrency)` for the
 current build, or `None` without a bound scope. Do not retain the job handle.
+
+For a profile on disk, the optional `get_profile_files()` callback returns a
+read-only mapping. The keys are paths relative to the project root.
+The values are verified, filtered bytes. Without a profile on disk, the callback returns
+`None`. Use the mapping only during this build. Do not read files that the
+mapping excludes.
+
+The C and C++ provider sends paths and hashes to the parser workers.
+Each worker reads only its file.
+
 They must use globally unique symbol IDs, resolve their internal calls, and
 return nodes only for requested files. Metis validates each provider result and
 the composed graph.

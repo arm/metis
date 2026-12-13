@@ -10,6 +10,15 @@ CodeGraph includes supported source files outside the review paths so cross-file
 calls remain available as context. It still respects `.metisignore`. Changing only
 review paths does not rebuild an otherwise unchanged CodeGraph.
 
+A [compilation profile](compilation_profile.md#release-scope) specifies which
+files Review and navigation can read. A review path filter can remove files
+from the review. It cannot add files that the profile excludes.
+
+In the [Simple Review example](../../examples/compilation_profile/metis-build.yaml),
+`review_dir` uses the filters to select files for the temporary directory.
+For `review_code`, Metis preprocesses all C and C++ entries.
+This lets Metis find generated headers and differences between build variants.
+
 - **`review_code_include_paths`**: Limits the review to specific directories or files.
 - **`review_code_exclude_paths`**: Explicitly skips specific files or patterns during the review phase.
 

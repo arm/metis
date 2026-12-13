@@ -4,6 +4,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from hashlib import sha256
 import json
 import pytest
 import shutil
@@ -400,8 +401,14 @@ def test_python_search_timeout_kills_worker_and_allows_followup(
     runner = _build_runner(tmp_path)
     runner.timeout_seconds = 2
     if profiled:
-        payload = json.dumps({"unused": ["0" * 64, "x" * 1_000_000]})
-        monkeypatch.setattr(runner, "_source_snapshot", lambda: payload)
+        tree = tmp_path / "filtered"
+        tree.mkdir()
+        (tree / "input.txt").write_text("needle\n")
+        digest = sha256(b"needle\n").hexdigest()
+        files = {f"unused-{i}": [digest, digest] for i in range(8000)}
+        files["input.txt"] = [digest, digest]
+        payload = json.dumps({"tree": str(tree), "files": files})
+        monkeypatch.setattr(runner, "_search_manifest", lambda **_: payload)
     processes = []
     popen = subprocess.Popen
 

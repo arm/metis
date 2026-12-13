@@ -7,10 +7,10 @@ from concurrent.futures import CancelledError
 from copy import deepcopy
 from functools import partial
 from hashlib import sha256
-from pathlib import Path
 from typing import Any
 from typing import cast
 
+from pydantic import ConfigDict
 from pydantic import validate_call
 
 from metis import runlog
@@ -196,7 +196,7 @@ def _ordered_state(state: ReviewState) -> ReviewState:
     """Materialize the state in ReviewState field order with only present keys."""
     return cast(
         ReviewState,
-        {key: state[key] for key in ReviewState.__annotations__ if key in state},
+        {key: state.get(key) for key in ReviewState.__annotations__ if key in state},
     )
 
 
@@ -385,10 +385,10 @@ class ReviewGraph:
                 return False
             try:
                 _cancellation_checkpoint()
-                result = validate_call(
-                    tools[observation["name"]].func,
-                    config={"strict": True},
-                )(**observation["arguments"])
+                operation = validate_call(config=ConfigDict(strict=True))(
+                    tools[observation["name"]].func
+                )
+                result = operation(**observation["arguments"])
                 _cancellation_checkpoint()
             except CancelledError:
                 raise
@@ -435,22 +435,11 @@ class ReviewGraph:
         )
 
         rel_path = relative_file or file_path
-        if mode == "file":
-            expected_hash = request.get("anchor_source_hash")
-            if expected_hash is None:
-                smap = SourceMap.for_text(rel_path, snippet)
-            else:
-                try:
-                    anchor_source = Path(file_path).read_bytes()
-                except OSError as exc:
-                    raise RuntimeError(
-                        f"Source changed during review: {file_path}"
-                    ) from exc
-                if sha256(anchor_source).hexdigest() != expected_hash:
-                    raise RuntimeError(f"Source changed during review: {file_path}")
-                smap = source_map or SourceMap(
-                    rel_path, snippet, anchor_source=anchor_source
-                )
+        if source_map is not None:
+            source_map.verify_anchor_source(file_path)
+            smap = source_map
+        elif mode == "file":
+            smap = SourceMap.for_text(rel_path, snippet)
         elif original_file:
             smap = SourceMap.for_text(rel_path, original_file)
         else:
