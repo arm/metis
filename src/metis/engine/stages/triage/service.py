@@ -7,7 +7,6 @@ from concurrent.futures import CancelledError
 from contextlib import closing
 from contextlib import contextmanager
 from tempfile import TemporaryDirectory
-from itertools import batched
 import logging
 from pathlib import Path
 from typing import cast
@@ -290,9 +289,14 @@ class TriageService:
         processed: int,
         flush_partial: bool = True,
         start_index: int = 1,
+        scheduled_total: int | None = None,
+        track_handled: bool = True,
     ) -> tuple[int, set[tuple[int, int]]]:
         handled: set[tuple[int, int]] = set()
-        scheduled = list(enumerate(findings, start=start_index))
+        if scheduled_total is None:
+            findings = list(findings)
+            scheduled_total = len(findings)
+        scheduled = enumerate(findings, start=start_index)
         outcomes: dict[int, tuple] = {}
         progress_base = processed
 
@@ -348,18 +352,23 @@ class TriageService:
                 processed=processed,
             )
             outcomes.pop(idx, None)
-            if was_handled:
+            if was_handled and track_handled:
                 handled.add((finding.run_index, finding.result_index))
 
         failure: BaseException | None = None
         try:
-            jobs.run(
-                scheduled,
-                invoke,
-                label=None,
-                result_key=lambda item: item[0],
-                on_complete=report_completion,
-            )
+            with closing(
+                jobs.run_iter(
+                    scheduled,
+                    invoke,
+                    total=scheduled_total,
+                    label=None,
+                    result_key=lambda item: item[0],
+                    on_complete=report_completion,
+                )
+            ) as results:
+                for _result in results:
+                    pass
         except BaseException as exc:
             failure = exc
             raise
@@ -377,7 +386,7 @@ class TriageService:
                         checkpoint_callback=None,
                         processed=processed,
                     )
-                    if was_handled:
+                    if was_handled and track_handled:
                         handled.add((finding.run_index, finding.result_index))
                 if (
                     flush_partial
@@ -404,27 +413,24 @@ class TriageService:
     ) -> int:
         total = store.count(include_triaged=include_triaged)
         processed = 0
-        offset = 0
         failure = None
         try:
             with closing(store.findings(include_triaged=include_triaged)) as remaining:
-                for findings in batched(remaining, max(64, workers)):
-                    processed, _handled = self._triage_findings_parallel(
-                        findings=findings,
-                        triaged_payload=store,
-                        total=total,
-                        classifier=classifier,
-                        jobs=jobs,
-                        memory_service=memory_service,
-                        progress_callback=progress_callback,
-                        debug_callback=debug_callback,
-                        checkpoint_callback=checkpoint_callback,
-                        processed=processed,
-                        flush_partial=False,
-                        start_index=offset + 1,
-                    )
-                    offset += len(findings)
-                    del findings
+                processed, _handled = self._triage_findings_parallel(
+                    findings=remaining,
+                    triaged_payload=store,
+                    total=total,
+                    classifier=classifier,
+                    jobs=jobs.limit(workers),
+                    memory_service=memory_service,
+                    progress_callback=progress_callback,
+                    debug_callback=debug_callback,
+                    checkpoint_callback=checkpoint_callback,
+                    processed=processed,
+                    flush_partial=False,
+                    scheduled_total=total,
+                    track_handled=False,
+                )
         except BaseException as exc:
             failure = exc
             raise
