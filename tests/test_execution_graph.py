@@ -711,14 +711,7 @@ def test_ready_nodes_run_as_dependencies_complete() -> None:
         return NodeResult({"value": "reachability"})
 
     registrations = tuple(
-        NodeRegistration(
-            name,
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": str},
-            execute,
-        )
+        _producer_node(name, execute)
         for name, execute in (
             ("simple", run_simple),
             ("codegraph", build_codegraph),
@@ -792,22 +785,8 @@ def test_stage_interrupt_cancels_queued_node_jobs() -> None:
         raise KeyboardInterrupt
 
     registrations = (
-        NodeRegistration(
-            "jobs",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": str},
-            run_jobs,
-        ),
-        NodeRegistration(
-            "interrupt",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": str},
-            interrupt,
-        ),
+        _producer_node("jobs", run_jobs),
+        _producer_node("interrupt", interrupt),
     )
     stage = StageConfiguration.model_validate({"nodes": {"jobs": {}, "interrupt": {}}})
     context = replace(
@@ -849,22 +828,8 @@ def test_stage_interrupt_signals_running_node_progress() -> None:
         raise KeyboardInterrupt
 
     registrations = (
-        NodeRegistration(
-            "work",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": str},
-            run_until_cancelled,
-        ),
-        NodeRegistration(
-            "interrupt",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": str},
-            interrupt,
-        ),
+        _producer_node("work", run_until_cancelled),
+        _producer_node("interrupt", interrupt),
     )
     stage = StageConfiguration.model_validate({"nodes": {"work": {}, "interrupt": {}}})
     base_context = _node_context()
@@ -892,14 +857,24 @@ def test_stage_interrupt_signals_running_node_progress() -> None:
     assert time.monotonic() - started_at < 1
 
 
-def _value_node(name: str, value: str) -> NodeRegistration:
+def _producer_node(name: str, execute, annotation: Any = str) -> NodeRegistration:
+    return NodeRegistration(
+        name, "initialize", EmptyNodeConfiguration, {}, {"value": annotation}, execute
+    )
+
+
+def _value_node(name: str, value: Any, annotation: Any = str) -> NodeRegistration:
+    return _producer_node(name, lambda _: NodeResult({"value": value}), annotation)
+
+
+def _echo_node(name: str, annotation: Any, port: str = "value") -> NodeRegistration:
     return NodeRegistration(
         name,
         "initialize",
         EmptyNodeConfiguration,
-        {},
-        {"value": str},
-        lambda _invocation: NodeResult({"value": value}),
+        {port: annotation},
+        {port: annotation},
+        lambda invocation: NodeResult(dict(invocation.inputs)),
     )
 
 
@@ -1451,14 +1426,7 @@ def test_implicit_stage_output_requires_a_terminal_result():
 def test_node_dependency_cycle_is_rejected():
     registrations = (
         _value_node("first", "ok"),
-        NodeRegistration(
-            "second",
-            "initialize",
-            EmptyNodeConfiguration,
-            {"value": str},
-            {"value": str},
-            lambda invocation: NodeResult({"value": invocation.inputs["value"]}),
-        ),
+        _echo_node("second", str),
     )
     stage = StageConfiguration.model_validate(
         {
@@ -1568,14 +1536,7 @@ def test_node_failure_skips_dependants_but_runs_independent_nodes():
             fail,
         ),
         _value_node("dependant", "not-run"),
-        NodeRegistration(
-            "independent",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": str},
-            run_independent,
-        ),
+        _producer_node("independent", run_independent),
     )
     stage = StageConfiguration.model_validate(
         {
@@ -1672,14 +1633,7 @@ def test_invalid_private_node_output_fails_and_skips_dependant(
     outputs: dict[str, object],
 ) -> None:
     registrations = (
-        NodeRegistration(
-            "producer",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": str},
-            lambda _invocation: NodeResult(outputs),
-        ),
+        _producer_node("producer", lambda _: NodeResult(outputs)),
         NodeRegistration(
             "consumer",
             "initialize",
@@ -1719,14 +1673,7 @@ def test_multi_output_reference_requires_an_output_name():
             {"left": str, "right": str},
             lambda _invocation: NodeResult({"left": "a", "right": "b"}),
         ),
-        NodeRegistration(
-            "consumer",
-            "initialize",
-            EmptyNodeConfiguration,
-            {"value": str},
-            {"value": str},
-            lambda invocation: NodeResult({"value": invocation.inputs["value"]}),
-        ),
+        _echo_node("consumer", str),
     )
     stage = StageConfiguration.model_validate(
         {
@@ -1745,14 +1692,7 @@ def test_explicit_input_resolves_an_implicit_binding_ambiguity():
     registrations = (
         _value_node("first", "first"),
         _value_node("second", "second"),
-        NodeRegistration(
-            "consumer",
-            "initialize",
-            EmptyNodeConfiguration,
-            {"value": str},
-            {"value": str},
-            lambda invocation: NodeResult({"value": invocation.inputs["value"]}),
-        ),
+        _echo_node("consumer", str),
     )
     ambiguous = StageConfiguration.model_validate(
         {"nodes": {"first": {}, "second": {}, "consumer": {}}}
@@ -1795,14 +1735,7 @@ def test_explicit_input_resolves_an_implicit_binding_ambiguity():
 def test_stage_inputs_preserve_any_and_tuple_values(
     bindings, source_annotation, target_annotation, value, expected
 ):
-    registration = NodeRegistration(
-        "echo",
-        "initialize",
-        EmptyNodeConfiguration,
-        {"values": target_annotation},
-        {"values": target_annotation},
-        lambda invocation: NodeResult({"values": invocation.inputs["values"]}),
-    )
+    registration = _echo_node("echo", target_annotation, "values")
     stage = StageConfiguration.model_validate({"nodes": {"echo": {"inputs": bindings}}})
     plan = compile_stage(
         NodeCatalog((registration,), ()),
@@ -1828,14 +1761,7 @@ def test_stage_inputs_preserve_any_and_tuple_values(
 def test_stage_inputs_reject_scalar_and_collection_mismatches(
     bindings, target_annotation
 ):
-    registration = NodeRegistration(
-        "echo",
-        "initialize",
-        EmptyNodeConfiguration,
-        {"values": target_annotation},
-        {"values": target_annotation},
-        lambda invocation: NodeResult({"values": invocation.inputs["values"]}),
-    )
+    registration = _echo_node("echo", target_annotation, "values")
     stage = StageConfiguration.model_validate({"nodes": {"echo": {"inputs": bindings}}})
 
     with pytest.raises(ValueError, match="incompatible|multiple sources"):
@@ -1852,14 +1778,7 @@ def test_collection_input_collects_all_compatible_producers():
     registrations = (
         _value_node("second", "second"),
         _value_node("first", "first"),
-        NodeRegistration(
-            "collector",
-            "initialize",
-            EmptyNodeConfiguration,
-            {"values": tuple[str, ...]},
-            {"values": tuple[str, ...]},
-            lambda invocation: NodeResult({"values": invocation.inputs["values"]}),
-        ),
+        _echo_node("collector", tuple[str, ...], "values"),
     )
     stage = StageConfiguration.model_validate(
         {"nodes": {"second": {}, "first": {}, "collector": {}}}
@@ -1880,23 +1799,9 @@ def test_collection_input_requires_one_available_producer():
         raise RuntimeError("failed")
 
     registrations = (
-        NodeRegistration(
-            "failure",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": str},
-            fail,
-        ),
+        _producer_node("failure", fail),
         _value_node("success", "available"),
-        NodeRegistration(
-            "collector",
-            "initialize",
-            EmptyNodeConfiguration,
-            {"values": tuple[str, ...]},
-            {"values": tuple[str, ...]},
-            lambda invocation: NodeResult({"values": invocation.inputs["values"]}),
-        ),
+        _echo_node("collector", tuple[str, ...], "values"),
     )
     stage = StageConfiguration.model_validate(
         {"nodes": {"failure": {}, "success": {}, "collector": {}}}
@@ -1931,22 +1836,8 @@ def test_collection_input_requires_one_available_producer():
 
 def test_union_output_must_be_safe_for_every_consumer_value():
     registrations = (
-        NodeRegistration(
-            "producer",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": str | int},
-            lambda _invocation: NodeResult({"value": 1}),
-        ),
-        NodeRegistration(
-            "consumer",
-            "initialize",
-            EmptyNodeConfiguration,
-            {"value": str},
-            {"value": str},
-            lambda invocation: NodeResult({"value": invocation.inputs["value"]}),
-        ),
+        _value_node("producer", 1, str | int),
+        _echo_node("consumer", str),
     )
     stage = StageConfiguration.model_validate(
         {
@@ -1963,13 +1854,8 @@ def test_union_output_must_be_safe_for_every_consumer_value():
 
 def test_failed_optional_input_does_not_skip_consumer():
     registrations = (
-        NodeRegistration(
-            "producer",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": str},
-            lambda _invocation: NodeResult({}, status=ExecutionStatus.ERROR),
+        _producer_node(
+            "producer", lambda _: NodeResult({}, status=ExecutionStatus.ERROR)
         ),
         NodeRegistration(
             "consumer",
@@ -2212,22 +2098,8 @@ def test_typed_node_ports_round_trip_without_coercion(
     source_annotation, target_annotation, value
 ):
     registrations = (
-        NodeRegistration(
-            "source",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": source_annotation},
-            lambda _invocation: NodeResult({"value": value}),
-        ),
-        NodeRegistration(
-            "consumer",
-            "initialize",
-            EmptyNodeConfiguration,
-            {"value": target_annotation},
-            {"value": target_annotation},
-            lambda invocation: NodeResult(dict(invocation.inputs)),
-        ),
+        _value_node("source", value, source_annotation),
+        _echo_node("consumer", target_annotation),
     )
     stage = StageConfiguration.model_validate(
         {
@@ -2261,22 +2133,8 @@ def test_homogeneous_tuple_collects_producer_values(
     annotation, source_annotation, value, explicit
 ):
     registrations = (
-        NodeRegistration(
-            "source",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": source_annotation},
-            lambda _invocation: NodeResult({"value": value}),
-        ),
-        NodeRegistration(
-            "consumer",
-            "initialize",
-            EmptyNodeConfiguration,
-            {"value": annotation},
-            {"value": annotation},
-            lambda invocation: NodeResult(dict(invocation.inputs)),
-        ),
+        _value_node("source", value, source_annotation),
+        _echo_node("consumer", annotation),
     )
     stage = StageConfiguration.model_validate(
         {
@@ -2321,14 +2179,7 @@ def test_even_empty_multiple_source_binding_requires_homogeneous_tuple(annotatio
 def test_absent_optional_stage_input_is_none_for_explicit_and_implicit_binding(
     annotation, explicit
 ):
-    registration = NodeRegistration(
-        "consumer",
-        "initialize",
-        EmptyNodeConfiguration,
-        {"value": annotation},
-        {"value": annotation},
-        lambda invocation: NodeResult(dict(invocation.inputs)),
-    )
+    registration = _echo_node("consumer", annotation)
     stage = StageConfiguration.model_validate(
         {
             "nodes": {
@@ -2395,14 +2246,7 @@ def test_incompatible_port_annotations_reject_explicit_binding(
     source_annotation, target_annotation, value
 ):
     registrations = (
-        NodeRegistration(
-            "source",
-            "initialize",
-            EmptyNodeConfiguration,
-            {},
-            {"value": source_annotation},
-            lambda _invocation: NodeResult({"value": value}),
-        ),
+        _value_node("source", value, source_annotation),
         NodeRegistration(
             "consumer",
             "initialize",
@@ -2532,13 +2376,8 @@ def test_annotated_output_keeps_custom_validation(annotation, value):
         checked.append(payload)
         return payload
 
-    node = NodeRegistration(
-        "payload",
-        "initialize",
-        EmptyNodeConfiguration,
-        {},
-        {"value": Annotated[annotation, AfterValidator(validate)]},
-        lambda _invocation: NodeResult({"value": value}),
+    node = _value_node(
+        "payload", value, Annotated[annotation, AfterValidator(validate)]
     )
     stage = StageConfiguration.model_validate({"nodes": {"payload": {}}})
 
@@ -2753,9 +2592,7 @@ def test_shared_stage_drain_retries_an_interrupted_wait_before_returning(monkeyp
         raise KeyboardInterrupt("initial stage interrupt")
 
     registrations = tuple(
-        NodeRegistration(
-            name, "initialize", EmptyNodeConfiguration, {}, {"value": str}, execute
-        )
+        _producer_node(name, execute)
         for name, execute in (("waiter", wait_for_release), ("interrupt", interrupt))
     )
     stage = StageConfiguration.model_validate(
@@ -2889,9 +2726,7 @@ def test_owned_stage_retries_shutdown_and_preserves_first_error(
         return NodeResult({"value": "done"})
 
     registrations = tuple(
-        NodeRegistration(
-            name, "initialize", EmptyNodeConfiguration, {}, {"value": str}, execute
-        )
+        _producer_node(name, execute)
         for name, execute in (("waiter", waiter), ("interrupt", interrupt))
     )
     stage = StageConfiguration.model_validate(

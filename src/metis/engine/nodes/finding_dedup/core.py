@@ -3,7 +3,6 @@
 
 
 import json
-from collections import defaultdict
 from contextlib import closing
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -117,12 +116,9 @@ def consolidate_records(
             if not packet_fits(descriptions):
                 return batch
             indexes = {record["index"] for record in batch}
-            merged = _UnionFind(indexes)
-            preferences = []
-            _merge_decision_groups(
-                merged, preferences, adjudicator(descriptions), indexes
+            representatives = _representative_indexes(
+                adjudicator(descriptions), indexes
             )
-            representatives = set(_representative_indexes(merged, preferences))
             return [record for record in batch if record["index"] in representatives]
 
         completed = 0
@@ -226,73 +222,35 @@ def _payload_sort_key(payload):
 
 
 def _representative_indexes(
-    merged: "_UnionFind",
-    representative_preferences: list[int],
-) -> list[int]:
-    representatives = []
-    for members in merged.groups().values():
-        representative = _preferred_representative(
-            members,
-            representative_preferences,
-        )
-        representatives.append(representative)
-    return sorted(representatives)
-
-
-def _preferred_representative(
-    members: list[int],
-    representative_preferences: list[int],
-) -> int:
-    member_set = set(members)
-    for representative in reversed(representative_preferences):
-        if representative in member_set:
-            return representative
-    return min(members)
-
-
-def _merge_decision_groups(
-    merged,
-    representative_preferences,
     decision: DeduplicationDecision | None,
     batch_indexes: set[int],
-):
+) -> set[int]:
     if decision is None:
-        return
+        return batch_indexes
+    parent = {index: index for index in batch_indexes}
+    preferred: dict[int, int] = {}
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
     for group in decision.groups:
-        members = list(dict.fromkeys(group.member_indexes))
+        members = set(group.member_indexes)
         representative = group.representative_index
         if (
             len(members) < 2
-            or any(member not in batch_indexes for member in members)
+            or not members <= batch_indexes
             or representative not in members
         ):
             continue
-        representative_preferences.append(representative)
+        root = find(representative)
         for member in members:
-            merged.union(representative, member)
-
-
-class _UnionFind:
-    def __init__(self, indexes):
-        self._parent = {index: index for index in indexes}
-
-    def find(self, item):
-        parent = self._parent[item]
-        if parent != item:
-            self._parent[item] = self.find(parent)
-        return self._parent[item]
-
-    def union(self, left, right):
-        left_root = self.find(left)
-        right_root = self.find(right)
-        if left_root != right_root:
-            self._parent[right_root] = left_root
-
-    def groups(self):
-        grouped = defaultdict(list)
-        for index in self._parent:
-            grouped[self.find(index)].append(index)
-        return grouped
+            parent[find(member)] = root
+        # The last valid group chooses the representative of the merged component.
+        preferred[root] = representative
+    return {preferred.get(i, i) for i in batch_indexes if parent[i] == i}
 
 
 def _finding_adjudication_payload(

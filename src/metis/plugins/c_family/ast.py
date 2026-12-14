@@ -27,6 +27,7 @@ from metis.engine.source.tree_sitter_nodes import (
 )
 
 from .runtime import _scan_invocation
+from .runtime import _trim_whitespace
 from .runtime import _walk_nodes
 
 ANONYMOUS_NAMESPACE_SCOPE = "(anonymous namespace)"
@@ -196,6 +197,7 @@ class CFamilyAstMixin:
                         )
                     )
                 arguments = _node_child_by_field_name(node, "arguments")
+                argument_nodes = _expression_children(arguments)
                 if has_unstructured_control is None:
                     has_unstructured_control = any(
                         _node_kind(candidate) in {"goto_statement", "labeled_statement"}
@@ -206,7 +208,7 @@ class CFamilyAstMixin:
                         symbol=symbol,
                         precise_symbol=precise_symbol or symbol,
                         line=_node_line(node),
-                        argument_count=_argument_count(arguments),
+                        argument_count=len(argument_nodes),
                         kind=self._call_kind(
                             function_node,
                             source,
@@ -217,7 +219,11 @@ class CFamilyAstMixin:
                         qualified_name=qualified_name,
                         generic_qualified_name=generic_qualified_name,
                         receiver=receiver,
-                        arguments=_argument_expressions(arguments, source),
+                        arguments=tuple(
+                            expr
+                            for child in argument_nodes
+                            if (expr := _code_expression(child, source)) is not None
+                        ),
                         conditions=_enclosing_conditions(node, scope_node, source),
                         must_conditions=_preceding_must_conditions(
                             node,
@@ -514,6 +520,8 @@ def _parameter_values(node: Any) -> list[Any]:
 
 
 def _expression_children(node: Any) -> list[Any]:
+    if node is None:
+        return []
     return [
         child
         for child in _node_children(node)
@@ -624,35 +632,11 @@ def _parameter_type(node: Any, source: bytes) -> str:
 
 
 def _declarator_name_node(node: Any) -> Any | None:
-    stack = [node] if node is not None else []
-    while stack:
-        current = stack.pop()
-        if _node_kind(current) in {"identifier", "field_identifier"}:
-            return current
-        stack.extend(reversed(_node_children(current)))
+    if node is not None:
+        for current in _walk_nodes(node):
+            if _node_kind(current) in {"identifier", "field_identifier"}:
+                return current
     return None
-
-
-def _argument_count(node: Any) -> int:
-    if node is None:
-        return 0
-    return sum(
-        _node_kind(child) not in {"(", ")", "{", "}", ",", "comment"}
-        for child in _node_children(node)
-    )
-
-
-def _argument_expressions(
-    node: Any,
-    source: bytes,
-) -> tuple[CodeExpression, ...]:
-    if node is None:
-        return ()
-    return tuple(
-        expression
-        for child in _expression_children(node)
-        if (expression := _code_expression(child, source)) is not None
-    )
 
 
 def _code_expression(node: Any, source: bytes) -> CodeExpression | None:
@@ -872,14 +856,7 @@ def _lexical_argument_spans(
     scanned = _scan_invocation(source, int(arguments.start_byte))
     if scanned is None or scanned[0] != int(arguments.end_byte):
         return ()
-    spans: list[tuple[int, int]] = []
-    for start, end in scanned[1]:
-        while start < end and chr(source[start]).isspace():
-            start += 1
-        while start < end and chr(source[end - 1]).isspace():
-            end -= 1
-        spans.append((start, end))
-    return tuple(spans)
+    return tuple(_trim_whitespace(source, span) for span in scanned[1])
 
 
 def _call_result(
@@ -1082,21 +1059,23 @@ def _addressed_identifiers(node: Any, source: bytes) -> tuple[str, ...]:
     return tuple(sorted(set(addressed)))
 
 
-def _direct_identifier(node: Any, source: bytes) -> str:
+def _unwrap_parentheses(node: Any) -> Any | None:
     current = node
     while current is not None and _node_kind(current) == "parenthesized_expression":
         children = _expression_children(current)
         current = children[0] if len(children) == 1 else None
+    return current
+
+
+def _direct_identifier(node: Any, source: bytes) -> str:
+    current = _unwrap_parentheses(node)
     if current is None or _node_kind(current) != "identifier":
         return ""
     return _normalized_syntax(_node_text(current, source))
 
 
 def _direct_field_path(node: Any, source: bytes) -> str:
-    current = node
-    while current is not None and _node_kind(current) == "parenthesized_expression":
-        children = _expression_children(current)
-        current = children[0] if len(children) == 1 else None
+    current = _unwrap_parentheses(node)
     if current is None or _node_kind(current) != "field_expression":
         return ""
     return _normalize_field_path(_node_text(current, source))
@@ -1192,7 +1171,7 @@ def _constructor_call_site(
         symbol=symbol,
         precise_symbol=symbol,
         line=_node_line(node),
-        argument_count=_argument_count(arguments),
+        argument_count=len(_expression_children(arguments)),
         kind="constructor",
         start_byte=int(node.start_byte),
         end_byte=int(node.end_byte),

@@ -35,18 +35,11 @@ def select_review_targets(
     repository: EngineRepository,
     command: ReviewCommand,
 ) -> tuple[str, ...]:
-    if command.mode == "code":
+    if command.mode in {"code", "dir"}:
         return tuple(
             repository.get_code_files(
                 include_suffixed_sources=True,
-                dir_path=None,
-            )
-        )
-    if command.mode == "dir":
-        return tuple(
-            repository.get_code_files(
-                include_suffixed_sources=True,
-                dir_path=command.target,
+                dir_path=command.target if command.mode == "dir" else None,
             )
         )
     if command.mode == "file":

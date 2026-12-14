@@ -30,7 +30,7 @@ REQUIRED_PROMPT_KEYS = (
 )
 
 
-def _make_manifest(registry_module, **overrides):
+def _make_manifest(**overrides):
     data = {
         "name": "c",
         "aliases": ["c"],
@@ -46,10 +46,16 @@ def _make_manifest(registry_module, **overrides):
     return registry_module.LanguagePluginManifest(**data)
 
 
-def _build_registry(registry_module, manifests, *, plugin_config=None):
-    return registry_module.LanguagePluginRegistry(
-        manifests, plugin_config=plugin_config
-    )
+def _track_imports(monkeypatch):
+    import_calls = []
+    real_import_module = importlib.import_module
+
+    def _tracking_import(name, package=None):
+        import_calls.append(name)
+        return real_import_module(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", _tracking_import)
+    return import_calls
 
 
 def _install_fake_plugin_module(monkeypatch, module_name: str):
@@ -85,27 +91,17 @@ def _install_fake_plugin_module(monkeypatch, module_name: str):
 def test_supported_language_names_comes_from_manifests_without_importing_plugins(
     monkeypatch,
 ):
-    import_calls = []
-    real_import_module = importlib.import_module
+    import_calls = _track_imports(monkeypatch)
 
-    def _tracking_import(name, package=None):
-        import_calls.append(name)
-        return real_import_module(name, package)
-
-    monkeypatch.setattr(importlib, "import_module", _tracking_import)
-
-    registry = _build_registry(
-        registry_module,
+    registry = registry_module.LanguagePluginRegistry(
         [
             _make_manifest(
-                registry_module,
                 name="c",
                 aliases=["c"],
                 extensions=[".c", ".h"],
                 implementation="fake_registry_plugins.c_plugin:FakePlugin",
             ),
             _make_manifest(
-                registry_module,
                 name="python",
                 aliases=["python", "py"],
                 extensions=[".py"],
@@ -120,11 +116,9 @@ def test_supported_language_names_comes_from_manifests_without_importing_plugins
 
 
 def test_get_manifest_for_path_matches_extensions_and_systemverilog_suffix_patterns():
-    registry = _build_registry(
-        registry_module,
+    registry = registry_module.LanguagePluginRegistry(
         [
             _make_manifest(
-                registry_module,
                 name="systemverilog",
                 aliases=["systemverilog", "sv"],
                 extensions=[".sv", ".svh"],
@@ -150,27 +144,17 @@ def test_codegraph_provider_uses_manifest_capabilities_without_loading_plugins(
     monkeypatch,
     caplog,
 ):
-    import_calls = []
-    real_import_module = importlib.import_module
+    import_calls = _track_imports(monkeypatch)
 
-    def _tracking_import(name, package=None):
-        import_calls.append(name)
-        return real_import_module(name, package)
-
-    monkeypatch.setattr(importlib, "import_module", _tracking_import)
-
-    registry = _build_registry(
-        registry_module,
+    registry = registry_module.LanguagePluginRegistry(
         [
             _make_manifest(
-                registry_module,
                 name="c",
                 extensions=[".c", ".h"],
                 capabilities={"codegraph": True},
                 implementation="fake_registry_plugins.c_plugin:FakePlugin",
             ),
             _make_manifest(
-                registry_module,
                 name="python",
                 aliases=["python"],
                 extensions=[".py"],
@@ -195,7 +179,6 @@ def test_codegraph_capability_rejects_implementation_configuration():
 
     with pytest.raises(ValueError, match="codegraph as a boolean"):
         _make_manifest(
-            registry_module,
             capabilities={"codegraph": {"provider": "private"}},
         )
 
@@ -205,25 +188,15 @@ def test_get_plugin_for_path_imports_and_instantiates_only_selected_plugin_once(
     caplog,
 ):
     state = _install_fake_plugin_module(monkeypatch, "test_lazy_registry_plugin")
-    import_calls = []
-    real_import_module = importlib.import_module
+    import_calls = _track_imports(monkeypatch)
 
-    def _tracking_import(name, package=None):
-        import_calls.append(name)
-        return real_import_module(name, package)
-
-    monkeypatch.setattr(importlib, "import_module", _tracking_import)
-
-    registry = _build_registry(
-        registry_module,
+    registry = registry_module.LanguagePluginRegistry(
         [
             _make_manifest(
-                registry_module,
                 name="c",
                 implementation="test_lazy_registry_plugin:FakePlugin",
             ),
             _make_manifest(
-                registry_module,
                 name="python",
                 aliases=["python"],
                 extensions=[".py"],
@@ -356,13 +329,11 @@ def test_registry_loads_required_prompt_keys_for_supported_languages():
 
 def test_explicit_replacement_overrides_resolved_manifest_fields(monkeypatch):
     builtin = _make_manifest(
-        registry_module,
         name="c",
         implementation="builtin_plugins.c:CPlugin",
         extensions=[".c"],
     )
     external = _make_manifest(
-        registry_module,
         name="c",
         implementation="external_plugins.c:CPlugin",
         extensions=[".cx"],
@@ -392,7 +363,6 @@ def test_explicit_replacement_overrides_resolved_manifest_fields(monkeypatch):
 
 def test_entry_point_accepts_manifest_object(monkeypatch):
     manifest = _make_manifest(
-        registry_module,
         name="private",
         aliases=["private"],
         extensions=[".private"],
@@ -418,11 +388,9 @@ def test_plugin_constructor_type_error_is_not_retried_without_config(monkeypatch
 
     module.BrokenPlugin = BrokenPlugin
     monkeypatch.setitem(sys.modules, module.__name__, module)
-    registry = _build_registry(
-        registry_module,
+    registry = registry_module.LanguagePluginRegistry(
         [
             _make_manifest(
-                registry_module,
                 implementation="broken_language_plugin:BrokenPlugin",
             )
         ],
@@ -650,11 +618,10 @@ def test_language_override_cannot_change_identity(name, nested_name):
 
 def test_language_registry_rejects_duplicate_normalized_names():
     with pytest.raises(ValueError, match="Duplicate language plugin name 'c'"):
-        _build_registry(
-            registry_module,
+        registry_module.LanguagePluginRegistry(
             [
-                _make_manifest(registry_module),
-                _make_manifest(registry_module, name=" C "),
+                _make_manifest(),
+                _make_manifest(name=" C "),
             ],
         )
 
@@ -662,13 +629,11 @@ def test_language_registry_rejects_duplicate_normalized_names():
 @pytest.mark.parametrize("priorities", [(0, 10), (10, 10)])
 def test_language_aliases_use_priority_and_reject_ambiguity(priorities):
     manifests = [
-        _make_manifest(
-            registry_module, name=name, aliases=["shared"], priority=priority
-        )
+        _make_manifest(name=name, aliases=["shared"], priority=priority)
         for name, priority in zip(("first", "second"), priorities)
     ]
     for ordered in (manifests, manifests[::-1]):
-        registry = _build_registry(registry_module, ordered)
+        registry = registry_module.LanguagePluginRegistry(ordered)
         if priorities[0] == priorities[1]:
             with pytest.raises(ValueError, match="Ambiguous language plugin match"):
                 registry.get_manifest("shared")
@@ -678,13 +643,10 @@ def test_language_aliases_use_priority_and_reject_ambiguity(priorities):
 
 
 def test_canonical_language_name_precedes_alias_priority():
-    registry = _build_registry(
-        registry_module,
+    registry = registry_module.LanguagePluginRegistry(
         [
-            _make_manifest(registry_module, name="first"),
-            _make_manifest(
-                registry_module, name="second", aliases=["first"], priority=100
-            ),
+            _make_manifest(name="first"),
+            _make_manifest(name="second", aliases=["first"], priority=100),
         ],
     )
     assert registry.get_manifest("first").name == "first"
@@ -709,11 +671,9 @@ def test_language_config_validates_merged_sections_before_caching(
     with malformed.open("a", encoding="utf-8") as handle:
         handle.write(f"{section}: []\n")
     monkeypatch.syspath_prepend(str(tmp_path))
-    registry = _build_registry(
-        registry_module,
+    registry = registry_module.LanguagePluginRegistry(
         [
             _make_manifest(
-                registry_module,
                 implementation="",
                 config_resource=f"{package_name}:language.yaml",
             )

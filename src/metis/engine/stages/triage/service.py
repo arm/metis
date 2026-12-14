@@ -236,44 +236,6 @@ class TriageService:
         )
         payload.annotate(finding, result["properties"])
 
-    def _handle_finding_result(
-        self,
-        *,
-        triaged_payload: TriageStore,
-        finding,
-        total: int,
-        idx: int,
-        decision: dict | None,
-        error: Exception | None,
-        progress_callback,
-        checkpoint_callback,
-        processed: int,
-    ) -> tuple[int, bool]:
-        if decision is None and error is None:
-            return processed, False
-        if error is not None:
-            self._emit_triage_progress(
-                progress_callback,
-                total,
-                "error",
-                index=idx,
-                finding=finding,
-                error=str(error),
-            )
-        else:
-            self._emit_triage_progress(
-                progress_callback,
-                total,
-                "done",
-                index=idx,
-                finding=finding,
-                decision=decision,
-            )
-
-        processed += 1
-        self._invoke_checkpoint(checkpoint_callback, triaged_payload, processed, total)
-        return processed, True
-
     def _triage_findings_parallel(
         self,
         *,
@@ -287,16 +249,12 @@ class TriageService:
         jobs: NodeJobs,
         memory_service: MemoryService | None,
         processed: int,
+        scheduled_total: int,
         flush_partial: bool = True,
-        start_index: int = 1,
-        scheduled_total: int | None = None,
         track_handled: bool = True,
     ) -> tuple[int, set[tuple[int, int]]]:
         handled: set[tuple[int, int]] = set()
-        if scheduled_total is None:
-            findings = list(findings)
-            scheduled_total = len(findings)
-        scheduled = enumerate(findings, start=start_index)
+        scheduled = enumerate(findings, start=1)
         outcomes: dict[int, tuple] = {}
         progress_base = processed
 
@@ -327,33 +285,35 @@ class TriageService:
                 self._record_triage_success(triaged_payload, finding, outcome[2])
             outcomes[idx] = outcome
 
-        def report_completion(item, completed: int, _scheduled_total: int) -> None:
+        def finish(outcome, progress=None, checkpoint=None) -> None:
             nonlocal processed
+            idx, finding, decision, error = outcome
+            if error is not None:
+                event, details = "error", {"error": str(error)}
+            elif decision is not None:
+                event, details = "done", {"decision": decision}
+            else:
+                return
+            self._emit_triage_progress(
+                progress, total, event, index=idx, finding=finding, **details
+            )
+            self._invoke_checkpoint(checkpoint, triaged_payload, processed + 1, total)
+            processed += 1
+            if track_handled:
+                handled.add((finding.run_index, finding.result_index))
+
+        def report_completion(item, completed: int, _scheduled_total: int) -> None:
             self._emit_triage_progress(
                 progress_callback,
                 total,
                 "progress",
                 completed=progress_base + completed,
             )
-            idx, finding = item
+            idx, _finding = item
             outcome = outcomes.get(idx)
-            if outcome is None:
-                return
-            _idx, _finding, decision, error = outcome
-            processed, was_handled = self._handle_finding_result(
-                triaged_payload=triaged_payload,
-                finding=finding,
-                total=total,
-                idx=idx,
-                decision=decision,
-                error=error,
-                progress_callback=progress_callback,
-                checkpoint_callback=checkpoint_callback,
-                processed=processed,
-            )
-            outcomes.pop(idx, None)
-            if was_handled and track_handled:
-                handled.add((finding.run_index, finding.result_index))
+            if outcome is not None:
+                finish(outcome, progress_callback, checkpoint_callback)
+                outcomes.pop(idx, None)
 
         failure: BaseException | None = None
         try:
@@ -374,20 +334,8 @@ class TriageService:
             raise
         finally:
             with self._checkpoint_failures(failure):
-                for idx, finding, decision, error in tuple(outcomes.values()):
-                    processed, was_handled = self._handle_finding_result(
-                        triaged_payload=triaged_payload,
-                        finding=finding,
-                        total=total,
-                        idx=idx,
-                        decision=decision,
-                        error=error,
-                        progress_callback=None,
-                        checkpoint_callback=None,
-                        processed=processed,
-                    )
-                    if was_handled and track_handled:
-                        handled.add((finding.run_index, finding.result_index))
+                for outcome in tuple(outcomes.values()):
+                    finish(outcome)
                 if (
                     flush_partial
                     and processed > progress_base
@@ -479,6 +427,7 @@ class TriageService:
                         else None
                     ),
                     processed=run.processed,
+                    scheduled_total=len(run.remaining),
                 )
                 remaining = tuple(
                     finding
