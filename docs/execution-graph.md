@@ -517,6 +517,9 @@ through the engine-owned scheduler. Graph ports, dictionary APIs, report
 fields/order, callbacks, and configured result formats stay unchanged.
 
 The CLI derives JSON, SARIF, HTML, and CSV outputs from the persisted report.
+When patch review writes directly to SARIF, it skips summary model calls because
+SARIF does not contain `overall_changes`. Review JSON and dictionary outputs
+retain their patch summaries, including when JSON is exported alongside SARIF.
 Streaming uses the selected JSON/SARIF destinations where possible; intermediate
 reports needed for other formats stay in a temporary directory until export finishes.
 Installed external nodes retain their declared execution behavior. See
