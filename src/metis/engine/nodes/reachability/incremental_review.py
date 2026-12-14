@@ -148,8 +148,7 @@ class _PacketResponse:
 
 @dataclass(frozen=True, slots=True)
 class _FrontierResponses:
-    packets: tuple[_FrontierPacket, ...]
-    responses: dict[int, _PacketResponse]
+    results: tuple[tuple[_FrontierPacket, _PacketResponse | None], ...]
     failures: frozenset[FrontierReviewFailure]
     packet_count: int
 
@@ -176,35 +175,6 @@ def _review_failures(
     return (
         FrontierReviewFailure(function_id=node_id, kind=kind) for node_id in node_ids
     )
-
-
-def _unique_packet_schedule(
-    packets: Sequence[_FrontierPacket],
-) -> tuple[list[_FrontierPacket], dict[int, int]]:
-    representatives: dict[str, _FrontierPacket] = {}
-    representative_by_index: dict[int, int] = {}
-    for packet in packets:
-        representative = representatives.setdefault(packet.cache_key, packet)
-        representative_by_index[packet.index] = representative.index
-    return list(representatives.values()), representative_by_index
-
-
-def _fan_out_packet_results(
-    packets: Sequence[_FrontierPacket],
-    responses: Sequence[_PacketResponse],
-    representative_by_index: Mapping[int, int],
-) -> dict[int, _PacketResponse]:
-    representative_responses = {response.index: response for response in responses}
-    return {
-        packet.index: replace(response, index=packet.index)
-        for packet in packets
-        if (
-            response := representative_responses.get(
-                representative_by_index[packet.index]
-            )
-        )
-        is not None
-    }
 
 
 class IncrementalGraphReviewer:
@@ -308,17 +278,16 @@ class IncrementalGraphReviewer:
             tuple[finding_admission._GroundedNecessaryAlternative, ...],
         ] = {}
         statuses: dict[str, list[bool]] = defaultdict(list)
-        for packet in responses.packets:
-            response = responses.responses.get(packet.index)
-            succeeded = response is not None and response.analysis is not None
+        for packet, response in responses.results:
+            analysis = response.analysis if response is not None else None
             for node in packet.nodes:
-                statuses[node.unique_name].append(succeeded)
-            if not succeeded or response is None or response.analysis is None:
+                statuses[node.unique_name].append(analysis is not None)
+            if analysis is None:
                 continue
             for finding, alternatives in self._anchor_reviews(
                 graph,
                 packet,
-                response.analysis.reviews,
+                analysis.reviews,
             ):
                 findings_by_id[finding.id] = finding
                 necessary_alternatives_by_id[finding.id] = alternatives
@@ -397,16 +366,17 @@ class IncrementalGraphReviewer:
         model_tools: tuple[Any, ...] = (),
     ) -> _FrontierResponses:
         pending = list(initial_packets)
-        leaf_packets: list[_FrontierPacket] = []
-        leaf_responses: dict[int, _PacketResponse] = {}
+        results: list[tuple[_FrontierPacket, _PacketResponse | None]] = []
         failures: set[FrontierReviewFailure] = set()
         packet_count = 0
         next_index = max((packet.index for packet in pending), default=-1) + 1
 
         while pending:
-            unique_scheduled, representative_by_index = _unique_packet_schedule(pending)
+            representatives: dict[str, _FrontierPacket] = {}
+            for packet in pending:
+                representatives.setdefault(packet.cache_key, packet)
             emit_phase_progress(
-                options.progress_callback, "packets", 0, len(unique_scheduled)
+                options.progress_callback, "packets", 0, len(representatives)
             )
 
             def report_packet_completion(
@@ -436,21 +406,17 @@ class IncrementalGraphReviewer:
                 return response
 
             responses = jobs.run(
-                unique_scheduled,
+                list(representatives.values()),
                 review_packet,
                 label="Reachability security review",
                 result_key=lambda packet: packet.index,
                 on_complete=report_packet_completion,
             )
-            responses_by_index = _fan_out_packet_results(
-                pending,
-                responses,
-                representative_by_index,
-            )
+            by_index = {response.index: response for response in responses}
             packet_count += len(responses)
             child_packets: list[_FrontierPacket] = []
             for packet in pending:
-                response = responses_by_index.get(packet.index)
+                response = by_index.get(representatives[packet.cache_key].index)
                 should_split = (
                     response is not None
                     and response.analysis is None
@@ -458,16 +424,14 @@ class IncrementalGraphReviewer:
                     and len(packet.nodes) > 1
                 )
                 if not should_split:
-                    leaf_packets.append(packet)
-                    if response is not None:
-                        leaf_responses[packet.index] = response
-                        if response.failure_kind is not None:
-                            failures.update(
-                                FrontierReviewFailure(
-                                    node.unique_name, response.failure_kind
-                                )
-                                for node in packet.nodes
+                    results.append((packet, response))
+                    if response is not None and response.failure_kind is not None:
+                        failures.update(
+                            _review_failures(
+                                response.failure_kind,
+                                (node.unique_name for node in packet.nodes),
                             )
+                        )
                     continue
                 midpoint = len(packet.nodes) // 2
                 for nodes in (
@@ -491,8 +455,7 @@ class IncrementalGraphReviewer:
             pending = child_packets
 
         return _FrontierResponses(
-            packets=tuple(leaf_packets),
-            responses=leaf_responses,
+            results=tuple(results),
             failures=frozenset(failures),
             packet_count=packet_count,
         )

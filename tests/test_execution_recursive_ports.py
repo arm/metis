@@ -12,12 +12,11 @@ import pytest
 from metis.engine.execution.compiler import _annotations_compatible
 from metis.engine.execution.graph import StageConfiguration
 from metis.engine.execution.runner import run_stage
-from metis.execution_nodes import EmptyNodeConfiguration
 from metis.execution_nodes import ExecutionStatus
-from metis.execution_nodes import NodeRegistration
-from metis.execution_nodes import NodeResult
 from test_execution_graph import _compile
+from test_execution_graph import _echo_node
 from test_execution_graph import _node_context
+from test_execution_graph import _value_node
 
 
 type _NativeA = int | list[_NativeA]
@@ -78,22 +77,8 @@ def test_recursive_ports_compile_independently():
     def compile_case(case):
         source, target, compatible = case
         registrations = (
-            NodeRegistration(
-                "source",
-                "initialize",
-                EmptyNodeConfiguration,
-                {},
-                {"value": source},
-                lambda _: NodeResult({"value": value}),
-            ),
-            NodeRegistration(
-                "consumer",
-                "initialize",
-                EmptyNodeConfiguration,
-                {"value": target},
-                {"value": target},
-                lambda invocation: NodeResult(dict(invocation.inputs)),
-            ),
+            _value_node("source", value, source),
+            _echo_node("consumer", target),
         )
         stage = StageConfiguration.model_validate(
             {

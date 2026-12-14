@@ -2,39 +2,20 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-from typing import Annotated, Literal, get_args, get_origin
 
 from metis.engine.helpers import apply_custom_guidance
 from metis.engine.nodes.simple_llm_review.schema import ReviewIssueModel
 from metis.sarif.triage import TRIAGE_ANNOTATION_KEYS
 from metis.severity import SEVERITY_ALIASES
 from metis.severity import SEVERITY_TITLES
+from metis.severity import Severity
 
 logger = logging.getLogger("metis")
-
-
-def _is_string_field(annotation):
-    if annotation is str:
-        return True
-    if isinstance(annotation, type) and issubclass(annotation, str):
-        return True
-    origin = get_origin(annotation)
-    if origin is None:
-        return False
-    if origin is str:
-        return True
-    if origin is Literal:
-        return all(isinstance(arg, str) for arg in get_args(annotation))
-    if origin is Annotated:
-        base, *_ = get_args(annotation)
-        return _is_string_field(base)
-    return False
-
 
 _REQUIRED_REVIEW_STR_FIELDS = tuple(
     name
     for name, field in ReviewIssueModel.model_fields.items()
-    if _is_string_field(field.annotation)
+    if field.annotation in (str, Severity)
 )
 
 
@@ -84,22 +65,15 @@ def sanitize_review_payload(payload):
                 normalized[field] = str(value).strip()
 
         confidence_raw = normalized.get("confidence")
-        confidence_value = None
+        confidence = 0.0
         if isinstance(confidence_raw, (int, float)):
-            confidence_value = float(confidence_raw)
+            confidence = float(confidence_raw)
         elif isinstance(confidence_raw, str):
             try:
-                confidence_value = float(confidence_raw.strip())
+                confidence = float(confidence_raw.strip())
             except ValueError:
-                confidence_value = None
-        normalized["confidence"] = (
-            confidence_value if confidence_value is not None else 0.0
-        )
-
-        # Ensure required keys exist even if review provided none of them
-        for field in _REQUIRED_REVIEW_STR_FIELDS:
-            if field not in normalized or normalized[field] is None:
-                normalized[field] = ""
+                pass
+        normalized["confidence"] = confidence
 
         sanitized.append(normalize_review_fields(normalized))
 

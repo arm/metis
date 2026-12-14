@@ -51,29 +51,16 @@ def _admitted_finding_ids(
             admitted.add(finding_id)
             continue
         calls = _ordered_node_callsites(node)
-        all_alternatives_contradicted = True
         for alternative in alternatives:
-            if not 0 <= alternative.sink_call_index < len(calls):
-                all_alternatives_contradicted = False
+            index = alternative.sink_call_index
+            if not 0 <= index < len(calls) or not any(
+                _condition_is_contradicted(
+                    graph, finding, calls[index], check, contracts
+                )
+                for check in alternative.conditions
+            ):
+                admitted.add(finding_id)
                 break
-            selected_sink = calls[alternative.sink_call_index]
-            alternative_contradicted = False
-            for condition in alternative.conditions:
-                if _condition_is_contradicted(
-                    graph,
-                    finding,
-                    selected_sink,
-                    condition,
-                    contracts,
-                ):
-                    alternative_contradicted = True
-                    break
-            if not alternative_contradicted:
-                all_alternatives_contradicted = False
-                break
-        if all_alternatives_contradicted:
-            continue
-        admitted.add(finding_id)
     return frozenset(admitted), len(findings) - len(admitted)
 
 
@@ -88,19 +75,19 @@ def _condition_is_contradicted(
     node = graph.get_node(subject.function_id)
     if node is None or node.unique_name != finding.primary_function:
         return False
+    calls = _ordered_node_callsites(node)
     result_calls = [
         call
-        for call in _ordered_node_callsites(node)
+        for call in calls
         if call.result is not None
         and call.result.start_byte == subject.start_byte
         and call.result.end_byte == subject.end_byte
     ]
     if len(result_calls) != 1:
         return False
-    result = result_calls[0].result
-    if result is None:
-        return False
-    if result_calls[0].end_byte >= selected_sink.start_byte:
+    producer = result_calls[0]
+    result = producer.result
+    if result is None or producer.end_byte >= selected_sink.start_byte:
         return False
     anchor = finding.primary_anchor or {}
     anchor_start = int(anchor.get("start_line") or finding.primary_line)
@@ -115,19 +102,15 @@ def _condition_is_contradicted(
     if expression_modified_between(
         node,
         result,
-        start_byte=result_calls[0].end_byte,
+        start_byte=producer.end_byte,
         end_byte=selected_sink.start_byte,
     ):
         return False
-    for call in _ordered_node_callsites(node):
-        if not result_calls[0].end_byte < call.start_byte < selected_sink.start_byte:
-            continue
+    if any(
+        producer.end_byte < call.start_byte < selected_sink.start_byte for call in calls
+    ):
         return False
-    return callsite_has_deterministic_nonnull_return(
-        node,
-        result_calls[0],
-        contracts,
-    )
+    return callsite_has_deterministic_nonnull_return(node, producer, contracts)
 
 
 def _expression_matches_result(

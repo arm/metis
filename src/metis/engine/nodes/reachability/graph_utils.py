@@ -134,6 +134,13 @@ def _node_sort_key(graph, node_or_name):
 def _copy_graph_nodes(graph, node_names):
     focus = CodeGraph()
     selected = {name for name in node_names if name in graph.nodes}
+
+    def selected_references(references):
+        return [
+            ref.with_targets(tuple(t for t in ref.target_ids if t in selected))
+            for ref in references
+        ]
+
     for unique_name in sorted(selected):
         node = graph.get_node(unique_name)
         if not node:
@@ -151,15 +158,6 @@ def _copy_graph_nodes(graph, node_names):
             )
             for call in node.call_sites
         ]
-        references = [
-            replace(
-                reference,
-                target_ids=tuple(
-                    target for target in reference.target_ids if target in selected
-                ),
-            )
-            for reference in node.references
-        ]
         focus.add_node(
             replace(
                 node,
@@ -168,10 +166,9 @@ def _copy_graph_nodes(graph, node_names):
                     target for target in node.resolved_calls if target in selected
                 ],
                 call_sites=call_sites,
-                references=references,
+                references=selected_references(node.references),
                 lock_events=list(node.lock_events),
                 tags=dict(node.tags),
-                parameters=node.parameters,
                 assignments=list(node.assignments),
                 loops=list(node.loops),
                 returns=list(node.returns),
@@ -186,17 +183,7 @@ def _copy_graph_nodes(graph, node_names):
                     referenced_functions=list(
                         global_construct.referenced_functions or []
                     ),
-                    references=[
-                        replace(
-                            reference,
-                            target_ids=tuple(
-                                target
-                                for target in reference.target_ids
-                                if target in selected
-                            ),
-                        )
-                        for reference in global_construct.references
-                    ],
+                    references=selected_references(global_construct.references),
                 )
             )
     return focus

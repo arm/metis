@@ -32,10 +32,10 @@ from .ast import ANONYMOUS_NAMESPACE_SCOPE
 from .ast import CFamilyAstMixin
 from .ast import CFamilyFunctionSyntax
 from .ast import _declarator_name_node
-from .ast import _expression_children
 from .ast import _has_c_language_linkage
 from .ast import _lexical_scope
 from .ast import _normalized_syntax
+from .ast import _unwrap_parentheses
 from .linking import ParsedFunction
 from .linking import ValueBinding
 from .linking import _resolve_calls
@@ -95,7 +95,7 @@ class CFamilyCodeGraphProvider:
         global_scopes: dict[str, tuple[str, ...]] = {}
         value_declarations: dict[tuple[str, str], list[int]] = {}
         diagnostics: list[CodeGraphDiagnostic] = []
-        macro_function_definitions: list[_MacroFunctionDefinition] = []
+        definitions: dict[tuple[str, int], list[_MacroFunctionDefinition]] = {}
         processed_files: list[str] = []
         failed_files: list[str] = []
         selected_files = tuple(sorted(str(file) for file in files))
@@ -153,7 +153,9 @@ class CFamilyCodeGraphProvider:
                 global_count = len(parsed.globals)
                 functions.extend(parsed.functions)
                 declarations.extend(parsed.declarations)
-                macro_function_definitions.extend(parsed.macro_function_definitions)
+                for definition in parsed.macro_function_definitions:
+                    macro_key = (definition.name, len(definition.parameters))
+                    definitions.setdefault(macro_key, []).append(definition)
                 for key, offsets in parsed.value_declarations.items():
                     value_declarations.setdefault(key, []).extend(offsets)
             if progress_callback is not None:
@@ -170,8 +172,8 @@ class CFamilyCodeGraphProvider:
                     }
                 )
 
-        _annotate_macro_function_wrappers(functions, macro_function_definitions)
-        _annotate_macro_passthrough_calls(functions, macro_function_definitions)
+        _annotate_macro_function_wrappers(functions, definitions)
+        _annotate_macro_passthrough_calls(functions, definitions)
         _resolve_calls(
             graph,
             functions,
@@ -1106,21 +1108,13 @@ def _noreturn_marker(node: Any, source: bytes) -> str:
 
 def _annotate_macro_function_wrappers(
     functions: list[ParsedFunction],
-    definitions: list[_MacroFunctionDefinition],
+    definitions: dict[tuple[str, int], list[_MacroFunctionDefinition]],
 ) -> None:
-    definitions_by_name: dict[str, list[_MacroFunctionDefinition]] = {}
-    for definition in definitions:
-        definitions_by_name.setdefault(definition.name, []).append(definition)
-
     for function in functions:
         mask = function.macro_function_mask
         if mask is None:
             continue
-        matching_definitions = tuple(
-            definition
-            for definition in definitions_by_name.get(mask.macro_name, ())
-            if len(definition.parameters) == mask.argument_count
-        )
+        matching_definitions = definitions.get((mask.macro_name, mask.argument_count))
         if not matching_definitions:
             continue
         referenced_identifiers = tuple(
@@ -1148,12 +1142,8 @@ def _annotate_macro_function_wrappers(
 
 def _annotate_macro_passthrough_calls(
     functions: list[ParsedFunction],
-    definitions: list[_MacroFunctionDefinition],
+    definitions: dict[tuple[str, int], list[_MacroFunctionDefinition]],
 ) -> None:
-    definitions_by_name: dict[str, list[_MacroFunctionDefinition]] = {}
-    for definition in definitions:
-        definitions_by_name.setdefault(definition.name, []).append(definition)
-
     for function in functions:
         calls = list(function.calls)
         call_indexes_by_span: dict[tuple[int, int], list[int]] | None = None
@@ -1169,11 +1159,7 @@ def _annotate_macro_passthrough_calls(
             lexical_arity = len(wrapper.lexical_argument_spans)
             if not lexical_arity:
                 continue
-            matching = tuple(
-                definition
-                for definition in definitions_by_name.get(wrapper.symbol, ())
-                if len(definition.parameters) == lexical_arity
-            )
+            matching = definitions.get((wrapper.symbol, lexical_arity), ())
             passthrough_indexes = {
                 definition.passthrough_parameter_index for definition in matching
             }
@@ -1354,12 +1340,7 @@ def _symbol_reference_from_expression(
     *,
     allow_bare: bool,
 ) -> SymbolReference | None:
-    if expression is None:
-        return None
-    current = expression
-    while current is not None and _node_kind(current) == "parenthesized_expression":
-        values = _expression_children(current)
-        current = values[0] if len(values) == 1 else None
+    current = _unwrap_parentheses(expression)
     if current is None:
         return None
     addressed = False
