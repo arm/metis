@@ -45,7 +45,11 @@ def create_node(service: SimpleLlmReviewService) -> NodeRegistration:
             options = {
                 "emit": output.append,
                 "on_summary": output.add_summary,
-                "summary_input": output.issues,
+                "summary_input": (
+                    (lambda _path: ())
+                    if output.target.suffix.lower() == ".sarif"
+                    else output.issues
+                ),
                 "begin_patch_entry": output.begin_patch_entry,
                 "files": files,
             }

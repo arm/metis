@@ -4,6 +4,7 @@
 import json
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -17,6 +18,46 @@ from test_openai_flows import openai_cli as openai_cli
 from test_openai_flows import assert_reports
 from test_openai_flows import review_response
 from test_openai_flows import triage_response
+
+
+@pytest.mark.parametrize("suffix", [None, "json", "sarif"])
+@pytest.mark.parametrize("has_findings", [False, True])
+def test_patch_summaries_only_run_for_consuming_outputs(
+    engine, monkeypatch, suffix, has_findings
+):
+    root = Path(engine.codebase_path)
+    (root / "summary.c").write_text("int value = 1;\n")
+    patch = root / "summary.diff"
+    patch.write_text(
+        "--- a/summary.c\n+++ b/summary.c\n@@ -1 +1 @@\n"
+        "-int value = 0;\n+int value = 1;\n"
+    )
+
+    def review(_graph, request, *, emit=None, **_kwargs):
+        group = {
+            "file": request["relative_file"],
+            "file_path": request["file_path"],
+            "reviews": [{"issue": "Check value"}] if has_findings else [],
+        }
+        if emit is not None:
+            emit(group)
+            group = {**group, "reviews": []}
+        return group
+
+    summarize = Mock(return_value="Security summary")
+    monkeypatch.setattr(ReviewGraph, "review", review)
+    monkeypatch.setattr(
+        "metis.engine.nodes.simple_llm_review.service.summarize_changes", summarize
+    )
+    output = root / f"summary.{suffix}" if suffix else None
+    result = engine.execute_review("patch", target=str(patch), output_path=output)
+    report = json.loads(output.read_text()) if output else result["findings"]
+
+    assert summarize.call_count == int(has_findings and suffix != "sarif")
+    if suffix == "sarif":
+        assert len(report["runs"][0]["results"]) == int(has_findings)
+    else:
+        assert report["overall_changes"] == ("Security summary" if has_findings else "")
 
 
 @pytest.mark.parametrize("interactive", [False, True])
