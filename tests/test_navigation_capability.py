@@ -13,7 +13,6 @@ import sqlite3
 import subprocess
 import sys
 from threading import Barrier
-from threading import BrokenBarrierError
 from threading import Lock
 from time import monotonic
 
@@ -152,6 +151,7 @@ def test_cat_emits_numbered_lines(tmp_path, path):
         ("a\nb\nc\nd\ne\n", 2, 4, "2: b\n3: c\n4: d"),
         ("before\n\nafter\n", 2, 2, "2: "),
         ("before\n\nafter\n", 1, 2, "1: before\n2: "),
+        ("\n" * 9 + "    after\n", 8, 10, "8: \n9: \n10:     after"),
     ],
 )
 def test_sed_emits_numbered_slice(tmp_path, text, start, end, expected):
@@ -296,12 +296,23 @@ def test_shell_grep_returns_relative_file_and_line(
     assert runner.grep("beta", ".") == f"./{filename}:2:beta"
 
 
-def test_shell_navigation_serializes_subprocesses(tmp_path, monkeypatch):
-    runner = NavigationCapability(
-        codebase_path=str(tmp_path), timeout_seconds=8, max_chars=16000
+@pytest.mark.parametrize(("use_engine", "limit"), [(True, 2), (False, 4)])
+def test_searches_share_bounded_subprocess_slots(
+    engine, monkeypatch, use_engine, limit
+):
+    monkeypatch.setattr("os.sysconf", lambda _: 1024, raising=False)
+    runner = (
+        engine.capabilities["navigation"]
+        if use_engine
+        else NavigationCapability(
+            codebase_path=engine.codebase_path,
+            timeout_seconds=8,
+            max_chars=16000,
+            max_workers=12,
+        )
     )
-    runner._has_grep = True
-    rendezvous = Barrier(2)
+    runner._has_grep = runner._has_find = True
+    rendezvous = Barrier(limit)
     state_lock = Lock()
     active = 0
     peak = 0
@@ -309,8 +320,8 @@ def test_shell_navigation_serializes_subprocesses(tmp_path, monkeypatch):
     class Process:
         returncode = 0
 
-        def __init__(self, *_args, **_kwargs):
-            pass
+        def __init__(self, argv, **_kwargs):
+            self.find = argv[0] == "find"
 
         def __enter__(self):
             return self
@@ -323,34 +334,35 @@ def test_shell_navigation_serializes_subprocesses(tmp_path, monkeypatch):
             with state_lock:
                 active += 1
                 peak = max(peak, active)
-            try:
-                rendezvous.wait(timeout=0.2)
-            except BrokenBarrierError:
-                pass
+            rendezvous.wait(timeout=3)
             with state_lock:
                 active -= 1
-            return "match", ""
+            return (b"match\0", b"") if self.find else ("match", "")
 
     monkeypatch.setattr(subprocess, "Popen", Process)
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        results = tuple(executor.map(lambda _index: runner.grep("x", "."), range(2)))
+    def search(index):
+        if index % 2:
+            return runner.find_name("match")
+        return runner.grep("x", ".")
 
-    assert results == ("match", "match")
-    assert peak == 1
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        assert list(executor.map(search, range(8))) == ["match", ["match"]] * 4
+    assert peak == limit
 
 
-def test_navigation_timeout_includes_serialization_wait(tmp_path):
+def test_navigation_timeout_includes_slot_wait_with_low_fd_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr("os.sysconf", lambda _: 24, raising=False)
     runner = _build_runner(tmp_path)
     runner._has_grep = True
     runner.timeout_seconds = 0.1
-    runner._subprocess_lock.acquire()
+    runner._subprocess_slots.acquire()
     start = monotonic()
     try:
         with pytest.raises(subprocess.TimeoutExpired):
             runner.grep("x", ".")
     finally:
-        runner._subprocess_lock.release()
+        runner._subprocess_slots.release()
     assert monotonic() - start < 2
 
 

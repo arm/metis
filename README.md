@@ -238,7 +238,9 @@ Configuration covers:
 - **Database connection:** PostgreSQL host, port, credentials, and database name
 - **Index storage:** selected by CLI options such as `--backend`, `--chroma-dir`,
   `--qdrant-url`, and `--project-schema`
-- **Capability settings:** index-search and navigation limits
+- **Capability settings** include index search and [navigation](docs/capabilities/navigation.md)
+  limits. An engine runs up to four searches concurrently, subject to
+  `max_workers` and the process file descriptor limit.
 - **Reachability:** maximum reported path length and optional domain profiles
   and hints.
 

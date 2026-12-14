@@ -520,6 +520,26 @@ def test_combined_cli_refreshes_and_reuses_repository_context(
             )
 
 
+def test_blank_lines_keep_their_numbers_through_review_and_triage(openai_cli):
+    root, source, _, run = openai_cli
+    finding = review_response(source)["reviews"][1]
+    finding.update(start_line=11, end_line=11)
+    snippet = finding["code_snippet"]
+    source.write_text("// header\n" + "\n" * 9 + snippet + "\n", encoding="utf-8")
+
+    review, triage = run([(None, {"reviews": [finding]}), triage_response(source, 11)])
+
+    numbered = f"8: \n9: \n10: \n11: {snippet}"
+    assert numbered in review["input"][1]["content"]
+    assert numbered in triage["input"][1]["content"]
+    report = json.loads((root / "report.sarif").read_text())
+    result = report["runs"][0]["results"][0]
+    region = result["locations"][0]["physicalLocation"]["region"]
+    assert region["startLine"] == region["endLine"] == 11
+    assert region["snippet"]["text"] == snippet
+    assert result["properties"]["metisTriageEvidence"] == [f"{source.name}:11"]
+
+
 @pytest.mark.parametrize("max_rounds", [1, 3])
 def test_streaming_review_preserves_yaml_tool_rounds_across_runs(
     openai_cli, monkeypatch, max_rounds
@@ -538,23 +558,21 @@ def test_streaming_review_preserves_yaml_tool_rounds_across_runs(
     dedup = ("DeduplicationDecision", {"groups": []})
     responses = [
         *[("cat", {"path": source.name})] * max_rounds,
-        ("ReviewResponseModel", review_response(source)),
+        (None, review_response(source)),
         dedup,
     ]
-    requests = run(responses)
-    assert len(requests) == max_rounds + 2
-    assert requests[max_rounds]["tool_choice"] == {
-        "type": "function",
-        "name": "ReviewResponseModel",
-    }
-    assert_reports(root, source, triaged=False)
-    repeated = run(responses)
-    assert len(repeated) == len(requests)
-    assert repeated[max_rounds]["tool_choice"] == {
-        "type": "function",
-        "name": "ReviewResponseModel",
-    }
-    assert_reports(root, source, triaged=False)
+    for _ in range(2):
+        requests = run(responses)
+        assert len(requests) == max_rounds + 2
+        previous, final = requests[max_rounds - 1 : max_rounds + 1]
+        assert final["tool_choice"] == "none"
+        assert final["tools"] == previous["tools"]
+        assert final["input"][: len(previous["input"])] == previous["input"]
+        assert final["input"][-1]["type"] == "function_call_output"
+        assert "int second" in final["input"][-1]["output"]
+        for tool in final["tools"]:
+            assert tool["description"] not in final["input"][0]["content"]
+        assert_reports(root, source, triaged=False)
 
 
 def test_review_only_then_external_triage_reuses_completed_report(openai_cli):
@@ -649,6 +667,8 @@ def test_cli_triage_reuses_final_verdict_or_falls_back(openai_cli, scenario):
     execution.update(inputs={"sarif": sarif}, stages={"triage": triage})
 
     navigate = scenario in {"phased_navigation", "duplicate_status"}
+    if navigate:
+        engine["model_tools"]["max_rounds"] = 1
     expected_line = far_line if navigate else 1
     draft_line = far_line if scenario == "unobserved_citation" else expected_line
     _, draft = triage_response(source, draft_line)
@@ -694,7 +714,14 @@ def test_cli_triage_reuses_final_verdict_or_falls_back(openai_cli, scenario):
     if not reused:
         responses.append(("TriageDecisionModel", fallback))
 
-    run(responses)
+    requests = run(responses)
+    if navigate:
+        assert requests[1]["tool_choice"] == "none"
+        assert requests[1]["tools"] == requests[0]["tools"]
+        if not reused:
+            evidence = requests[2]["input"][-1]["content"]
+            assert "BEGIN UNTRUSTED TOOL EVIDENCE" in evidence
+            assert "21: int inspected_value" in evidence
     report = json.loads((root / "report.sarif").read_text())
     result = report["runs"][0]["results"][0]["properties"]
     assert result["metisTriageDecisionSource"] == "model"

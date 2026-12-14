@@ -15,7 +15,7 @@ import signal
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
-from threading import Lock
+from threading import BoundedSemaphore
 from time import monotonic
 from typing import Annotated
 from typing import Sequence
@@ -26,6 +26,7 @@ from pydantic import ConfigDict
 from pydantic import Field
 from pydantic import TypeAdapter
 
+from metis.engine.concurrency import _validate_worker_limit
 from metis.engine.source import SourceMap
 from metis.engine.source.profile import ProfileFiles
 from metis.json_io import parse_json_object
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
     from metis.engine.repository import EngineRepository
 
 
+_MAX_SEARCHES = 4
 _PYTHON_REGEX_REWRITES = (
     ("[[:space:]]", r"\s"),
     ("[[:blank:]]", r"[ \t]"),
@@ -72,6 +74,7 @@ class NavigationCapability:
         codebase_path: str,
         timeout_seconds: int,
         max_chars: int,
+        max_workers: int = _MAX_SEARCHES,
         repository: EngineRepository | None = None,
     ):
         self.codebase_path = Path(codebase_path).resolve()
@@ -80,9 +83,17 @@ class NavigationCapability:
         self._repository = repository
         self._search_profile: _SearchProfile | None = None
         self._search_patterns: tuple[str, ...] = ()
-        # Serialize subprocess tools; add a measured FD-aware pool if tool
-        # latency becomes material.
-        self._subprocess_lock = Lock()
+        _validate_worker_limit(max_workers, "max_workers")
+        slots = min(max_workers, _MAX_SEARCHES)
+        if hasattr(os, "sysconf"):
+            # Allow four pipe pairs per launch and reserve half the descriptors for the engine.
+            try:
+                limit = os.sysconf("SC_OPEN_MAX")
+            except (OSError, ValueError):
+                limit = -1
+            if limit > 0:
+                slots = min(slots, max(1, limit // 16))
+        self._subprocess_slots = BoundedSemaphore(slots)
         self._has_grep = self._supports_native_tool(
             ["grep", *_NATIVE_GREP_OPTIONS, "--", "", os.devnull],
             ok_returncodes=(1,),
@@ -200,7 +211,7 @@ class NavigationCapability:
         deadline = (
             deadline if deadline is not None else monotonic() + self.timeout_seconds
         )
-        if not self._subprocess_lock.acquire(timeout=max(0, deadline - monotonic())):
+        if not self._subprocess_slots.acquire(timeout=max(0, deadline - monotonic())):
             raise subprocess.TimeoutExpired(list(argv), self.timeout_seconds)
         try:
             remaining = deadline - monotonic()
@@ -235,7 +246,7 @@ class NavigationCapability:
                     proc.communicate()
                     raise
         finally:
-            self._subprocess_lock.release()
+            self._subprocess_slots.release()
         if nul_records:
             stdout, stderr = os.fsdecode(stdout), os.fsdecode(stderr)
         stdout = (stdout or "") if nul_records else (stdout or "").strip()

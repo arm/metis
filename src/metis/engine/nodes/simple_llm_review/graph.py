@@ -311,7 +311,7 @@ class ReviewGraph:
         }
         return stable_json_hash(
             {
-                "schema_version": 4,
+                "schema_version": 5,
                 "provider": self.llm_provider.cache_identity(),
                 "model": self.llama_query_model,
                 "max_token_length": self.max_token_length,

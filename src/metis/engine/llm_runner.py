@@ -162,6 +162,12 @@ class JsonPromptRunner:
         incomplete_response: ModelResponseIncompleteError | None = None
         tool_evidence: tuple[str, ...] = ()
         tools_complete = False
+
+        def retain_evidence(evidence: tuple[str, ...]) -> None:
+            # A transport retry of the final answer must not rerun the tools.
+            nonlocal tool_evidence
+            tool_evidence = evidence
+
         configured_retries = getattr(self._llm_provider, "max_retries", None)
         max_transport_retries = (
             max(0, configured_retries)
@@ -241,6 +247,11 @@ class JsonPromptRunner:
                             max_input_tokens=request.max_input_tokens,
                             on_tool_result=request.on_tool_result,
                             on_tool_error=request.on_tool_error,
+                            on_tool_round_limit=(
+                                retain_evidence
+                                if tool_response_model is not None
+                                else None
+                            ),
                             generate_final_response=request.response_model is None,
                             final_answer_only=tool_response_model is not None,
                         )

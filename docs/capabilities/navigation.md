@@ -15,6 +15,11 @@ Current operations:
 the codebase root, including when the input path is absolute. Native grep may
 prefix relative paths with `./`.
 
+Simple review prompts and the `cat` and `sed` tools use unpadded, absolute
+line numbers. Blank lines keep their own numbers. For example, a window
+starting at line 9 with a blank line between two statements shows
+`9: first();`, `10: ` and `11: second();` on separate lines.
+
 Navigation uses native `grep` and `find` when they support the required options.
 With a profile or active `.metisignore` rules, or if a tool or option is missing,
 Metis uses the time-limited Python fallback.
@@ -38,7 +43,9 @@ Triage uses these operations only to validate the reported finding:
 
 The model-facing contract contains the detailed search and evidence rules. It
 is packaged at `src/metis/engine/tools/contracts/navigation.md` and supplied to
-the model once for all tools that share it.
+the model once for all tools that share it. When tools are callable, their
+descriptions appear in the tool definitions. A structured retry without those
+tools includes their descriptions in the system prompt.
 
 Execution boundaries:
 
@@ -52,8 +59,12 @@ Execution boundaries:
   supporting evidence outside the review selection.
 - `.metis` state and unchanged registered reports are excluded from reads and
   searches; edited reports remain available. Unreadable registry data fails the operation.
-- The configured timeout covers waiting for other subprocesses and traversal;
-  timed-out searches are killed and drained. Returned text is clipped to the output limit.
+- Concurrent callers share up to four `grep` and `find_name` subprocesses per
+  engine. The limit cannot exceed `max_workers`. Where the system reports a
+  file descriptor limit, Metis reserves half for other work and budgets eight
+  descriptors per search, allowing at least one search. Queue time counts
+  toward the search timeout. Metis kills and drains timed-out searches and
+  clips returned text to the output limit.
 - Tool failures remain visible as errors rather than empty evidence.
 - With a [compilation profile](../config/compilation_profile.md#release-scope),
   navigation uses only the active source in the profile.
@@ -69,21 +80,25 @@ Execution boundaries:
   For example, `grep` sends only one set of hashes for one file.
   The worker reads one filtered file at a time in the temporary directory.
   The results give paths relative to the project root.
-- Tool use retains the configured round limit and conversation history.
-  Requests with an output schema finalize directly after the tool-round limit,
-  without generating an intermediate plain-text answer. Other requests retain
-  their final answer; OpenAI-compatible models keep the tool definitions with
-  `tool_choice: none` to preserve prompt-cache reuse. Simple review and triage
-  reuse a completed navigation reply when it satisfies their response schema and
-  validation. Otherwise, schema requests
-  make a LangChain structured-output call using the original task and untrusted
-  tool evidence. Retries reuse the completed tool phase, including when it produced
-  no evidence. Both phases must fit the configured input budget.
-  Discovery sizes source chunks using their rendered prompts and actual line
-  numbers, and checks inputs against `max_token_length`. Input overflow during
-  simple review fails without retrying the same request; no navigation headroom
-  is reserved. Graph review splits overflowing multi-function batches using its
-  existing batch splitter; an overflowing single function remains incomplete.
+
+## Model calls and input limits
+
+Simple review and triage accept a completed navigation reply only after schema
+and evidence validation. If the last allowed round requests tools, Metis runs
+them and asks OpenAI-compatible models for a final answer with
+`tool_choice: none`. The prior messages and tool definitions stay in place so
+the provider can reuse its prompt cache. This adds no further tool round.
+
+If the answer fails validation or the final conversation exceeds the input
+budget, Metis tries structured output with the original task and collected
+evidence. Other providers and schema requests without reply reuse go directly
+to structured output at the round limit. Retries keep completed tool evidence.
+
+Each request must fit `max_token_length`. Within a conversation Metis counts
+new messages and adds them to the previous total. It counts a rebuilt prompt
+from scratch. Simple review splits an oversized chunk and retries the smaller
+pieces. Graph review splits overflowing multi-function batches. A single
+function that still exceeds the limit remains incomplete.
 
 With a profile, patch review keeps target offsets and active lines.
 Without a profile, it keeps the offsets and context lines from the unified diff.
