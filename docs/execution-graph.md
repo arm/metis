@@ -502,6 +502,10 @@ results retain a zero exit code.
 On `ExecutionGraphError`, the CLI saves available outputs without replacing the
 original error; unavailable formats leave existing files untouched.
 
+Simple patch review uses the job pool for independent source files. Repeated
+entries for one source file run sequentially; published findings and summaries
+retain patch-entry order regardless of completion order.
+
 ### File-backed review and triage
 
 The engine owns one `StreamingOutput` per run and passes it through
