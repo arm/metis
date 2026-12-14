@@ -118,7 +118,7 @@ def test_default_language_review_uses_navigation(engine):
         )
         return [{"issue": "Check guard", "code_snippet": "guard()"}]
 
-    graph._prompt_runner.invoke = Mock(side_effect=respond)
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(side_effect=respond)
     run = _simple_llm_review(engine).run_review(
         ReviewCommand(mode="file", target=str(source)),
         jobs=engine.execution._jobs,
@@ -126,7 +126,7 @@ def test_default_language_review_uses_navigation(engine):
     )
     assert run.status is ReviewStatus.SUCCEEDED
     assert run.result.reviews[0].file == "main.r"
-    graph._prompt_runner.invoke.assert_called_once()
+    graph._prompt_runner.invoke_reusing_tool_reply.assert_called_once()
 
 
 @pytest.mark.parametrize("failure", ["first", "second", "cancelled"])
@@ -281,7 +281,7 @@ def test_simple_review_uses_profile_bytes_and_anchors_raw_source(engine) -> None
             }
         )
 
-    graph._prompt_runner.invoke = Mock(side_effect=model_response)
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(side_effect=model_response)
     service = _simple_llm_review(engine)
     checkpoint_session = Mock(has_records=False)
     checkpoint_session.get.return_value = None
@@ -322,7 +322,7 @@ def test_simple_review_uses_profile_bytes_and_anchors_raw_source(engine) -> None
 
     assert failed.status is ReviewStatus.FAILED
     assert "Source changed during review" in failed.diagnostics[0].message
-    graph._prompt_runner.invoke.assert_called_once()
+    graph._prompt_runner.invoke_reusing_tool_reply.assert_called_once()
 
 
 def test_simple_review_decodes_unprofiled_source_like_source_map(engine) -> None:
@@ -359,7 +359,7 @@ def test_simple_review_decodes_unprofiled_source_like_source_map(engine) -> None
             }
         )
 
-    graph._prompt_runner.invoke = Mock(side_effect=model_response)
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(side_effect=model_response)
     run = _simple_llm_review(engine).run_files(
         (str(target),), jobs=engine.execution._jobs
     )
@@ -1089,7 +1089,7 @@ def test_simple_review_receives_granted_navigation(engine):
         )
         return []
 
-    graph._prompt_runner.invoke = Mock(side_effect=respond)
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(side_effect=respond)
     run = _simple_llm_review(engine).run_review(
         ReviewCommand(mode="file", target=str(target)),
         jobs=engine.execution._jobs,
@@ -1097,19 +1097,19 @@ def test_simple_review_receives_granted_navigation(engine):
     )
 
     assert run.status is ReviewStatus.SUCCEEDED
-    graph._prompt_runner.invoke.assert_called_once()
+    graph._prompt_runner.invoke_reusing_tool_reply.assert_called_once()
     assert run.result is not None
     assert run.result.reviews[0].reviews == []
 
     graph.max_token_length = prompt_sizes[0] - 1
-    graph._prompt_runner.invoke.reset_mock()
+    graph._prompt_runner.invoke_reusing_tool_reply.reset_mock()
     run = _simple_llm_review(engine).run_review(
         ReviewCommand(mode="file", target=str(target)),
         jobs=engine.execution._jobs,
         navigation=navigation,
     )
     assert run.status is ReviewStatus.SUCCEEDED
-    assert graph._prompt_runner.invoke.call_count > 1
+    assert graph._prompt_runner.invoke_reusing_tool_reply.call_count > 1
 
 
 @pytest.mark.parametrize(
@@ -1155,7 +1155,7 @@ def test_navigation_review_replays_evidence_before_resume(
         request.on_tool_result(operation, arguments, output)
         return [{"issue": "guard needs checking", "code_snippet": "guard();"}]
 
-    graph._prompt_runner.invoke = Mock(side_effect=respond)
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(side_effect=respond)
     replay = Mock(wraps=graph.checkpoint_evidence_valid)
     monkeypatch.setattr(graph, "checkpoint_evidence_valid", replay)
     monkeypatch.setattr(
@@ -1212,7 +1212,7 @@ def test_navigation_review_replays_evidence_before_resume(
             "navigation_evidence" not in group
             for group in run.result.model_dump()["reviews"]
         )
-    graph._prompt_runner.invoke.assert_called_once()
+    graph._prompt_runner.invoke_reusing_tool_reply.assert_called_once()
 
     if operation == "find_name":
         added = helper.parent / "new" / "guard.c"
@@ -1222,14 +1222,14 @@ def test_navigation_review_replays_evidence_before_resume(
         helper.write_text("void guard(void) { abort(); }\n", encoding="utf-8")
     replay.reset_mock()
     assert review().status is ReviewStatus.SUCCEEDED
-    assert graph._prompt_runner.invoke.call_count == 2
+    assert graph._prompt_runner.invoke_reusing_tool_reply.call_count == 2
     replay.assert_called_once()
 
     helper.unlink()
     if operation == "sed":
-        graph._prompt_runner.invoke.side_effect = lambda request: []
+        graph._prompt_runner.invoke_reusing_tool_reply.side_effect = lambda request: []
     assert review().status is ReviewStatus.SUCCEEDED
-    assert graph._prompt_runner.invoke.call_count == 3
+    assert graph._prompt_runner.invoke_reusing_tool_reply.call_count == 3
 
 
 @pytest.mark.parametrize("mode", ["file", "patch"])
@@ -1242,7 +1242,7 @@ def test_review_resume_requires_explicit_review_collection(
     navigation = engine.capabilities["navigation"]
     graph = engine._get_review_graph(navigation=navigation)
     graph.max_token_length = 20_000
-    graph._prompt_runner.invoke = Mock(return_value=[])
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(return_value=[])
     if mode == "patch":
         target = target.with_suffix(".patch")
         target.write_text(
@@ -1272,7 +1272,7 @@ def test_review_resume_requires_explicit_review_collection(
     else:
         record["review"] = invalid_review
     assert review().status is ReviewStatus.SUCCEEDED
-    assert graph._prompt_runner.invoke.call_count == 2
+    assert graph._prompt_runner.invoke_reusing_tool_reply.call_count == 2
 
 
 @pytest.mark.parametrize("mode", ["file", "patch"])
@@ -1281,7 +1281,9 @@ def test_simple_review_checkpoint_cannot_mark_discovery_triaged(engine, mode):
     target.write_text("int caller;\n")
     graph = engine._get_review_graph()
     graph.max_token_length = 20_000
-    graph._prompt_runner.invoke = Mock(return_value=[{"issue": "Check caller"}])
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(
+        return_value=[{"issue": "Check caller"}]
+    )
     if mode == "patch":
         target = target.with_suffix(".patch")
         target.write_text(
@@ -1310,7 +1312,7 @@ def test_simple_review_checkpoint_cannot_mark_discovery_triaged(engine, mode):
 
     run = review()
 
-    graph._prompt_runner.invoke.assert_called_once()
+    graph._prompt_runner.invoke_reusing_tool_reply.assert_called_once()
     finding = run.result.reviews[0].reviews[0].model_dump()
     assert not TRIAGE_ANNOTATION_KEYS.intersection(finding)
     assert finding["customEvidence"] == "preserved"
@@ -1358,7 +1360,7 @@ def test_navigation_checkpoints_bound_evidence_across_chunks(
                 request.on_tool_result("cat", arguments, content)
         return []
 
-    graph._prompt_runner.invoke = Mock(side_effect=respond)
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(side_effect=respond)
     session = (
         None
         if case == "disabled"
@@ -1468,7 +1470,7 @@ def test_parallel_navigation_checkpoints_keep_each_files_evidence(engine):
             barrier.wait()
         return []
 
-    graph._prompt_runner.invoke = Mock(side_effect=respond)
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(side_effect=respond)
     session = ReviewCheckpointSession("simple_llm_review", NodeCallbacks())
 
     def review():
@@ -1480,10 +1482,10 @@ def test_parallel_navigation_checkpoints_keep_each_files_evidence(engine):
         )
 
     assert review().status is ReviewStatus.SUCCEEDED
-    assert graph._prompt_runner.invoke.call_count == 2
+    assert graph._prompt_runner.invoke_reusing_tool_reply.call_count == 2
     synchronize = False
     assert review().status is ReviewStatus.SUCCEEDED
-    assert graph._prompt_runner.invoke.call_count == 2
+    assert graph._prompt_runner.invoke_reusing_tool_reply.call_count == 2
     (codebase / "first.txt").write_text("changed helper\n")
     assert review().status is ReviewStatus.SUCCEEDED
-    assert graph._prompt_runner.invoke.call_count == 3
+    assert graph._prompt_runner.invoke_reusing_tool_reply.call_count == 3

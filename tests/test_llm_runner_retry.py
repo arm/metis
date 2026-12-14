@@ -423,6 +423,55 @@ def test_reuse_validates_response_model_before_parsing(monkeypatch):
     assert result == expected
 
 
+@pytest.mark.parametrize(
+    "reply", ["empty", "finding", "malformed", "schema", "unfinished"]
+)
+def test_review_reuses_only_valid_completed_navigation_reply(
+    engine, monkeypatch, reply
+):
+    finding = {
+        "issue": "Unbounded copy",
+        "code_snippet": "strcpy(buffer, input);",
+        "reasoning": "Input can exceed the buffer capacity.",
+        "mitigation": "Check the input length.",
+        "confidence": 0.9,
+        "cwe": "CWE-120",
+        "severity": "HIGH",
+    }
+    fallback = ReviewResponseModel.model_validate({"reviews": [finding]})
+    payload = {"reviews": [] if reply == "empty" else [finding]}
+    if reply == "schema":
+        payload = {"reviews": [{"issue": "Missing required evidence"}]}
+    draft = AIMessage(
+        content="not-json" if reply == "malformed" else json.dumps(payload),
+        response_metadata={
+            "finish_reason": "pause_turn" if reply == "unfinished" else "stop"
+        },
+    )
+    provider = _StructuredProvider([fallback])
+    get_chat_model = provider.get_chat_model
+    navigate = Mock(side_effect=[_ToolChat().invoke([]), draft])
+
+    def chat_model(**kwargs):
+        chat = get_chat_model(**kwargs)
+        chat.bind_tools = lambda tools: RunnableLambda(navigate)
+        return chat
+
+    monkeypatch.setattr(provider, "get_chat_model", chat_model)
+    graph = engine._get_review_graph()
+    graph.max_token_length = 100_000
+    graph.model_tools = (_EvidenceTool(),)
+    graph.model_tool_max_rounds = 2
+    graph._prompt_runner = JsonPromptRunner(provider, retry_backoff_seconds=0)
+
+    result = graph._invoke_review_model("Review source", "strcpy(buffer, input);")
+
+    assert result == ([] if reply == "empty" else _normalize_reviews(fallback))
+    assert navigate.call_count == 2
+    assert graph.model_tools[0].calls == 1
+    assert provider.structured_calls == (0 if reply in {"empty", "finding"} else 1)
+
+
 @pytest.mark.parametrize("error", [ValueError("observer failed"), CancelledError()])
 def test_tool_observer_failure_does_not_retry(error):
     provider = _ToolFallbackProvider()

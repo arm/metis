@@ -1405,7 +1405,7 @@ def test_profile_switch_revokes_header_review_evidence(engine, node_jobs):
         observed.append(output)
         return []
 
-    graph._prompt_runner.invoke = Mock(side_effect=respond)
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(side_effect=respond)
 
     def review():
         run = service.run_files(

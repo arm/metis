@@ -663,7 +663,7 @@ def test_review_graph_uses_usage_callbacks(monkeypatch, capability_settings):
         return []
 
     monkeypatch.setattr(
-        "metis.engine.llm_runner.JsonPromptRunner.invoke",
+        "metis.engine.llm_runner.JsonPromptRunner.invoke_reusing_tool_reply",
         _fake_runner,
     )
     graph = engine._get_review_graph(engine.capabilities["index"])
