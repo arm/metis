@@ -13,11 +13,13 @@ from typing import Literal
 from uuid import uuid4
 
 from metis.engine.execution.contracts import _sorted_names
+from metis.generated_artifacts import default_results_dir
 from metis.sarif.triage import apply_triage_result
 from metis.json_io import load_json_object_file
 from metis.sarif.validation import load_metis_sarif_file
 from metis.sarif.validation import save_metis_sarif_file
 from metis.sarif.validation import validate_metis_sarif as validate_metis_sarif
+from metis.utils import resolve_path_within_root
 
 from .runner import ExternalStageProcessResult
 from .runner import ExternalStageExecutionError
@@ -83,14 +85,14 @@ class ExternalStageService:
         scope: list[str] | None = None,
         run_dir: str | Path | None = None,
     ) -> ExternalPipelineResult:
-        resolved_run_dir = _resolve_run_dir(run_dir)
         analysis_result = self.run_analysis(
             analysis,
             prompt=prompt,
             codebase_path=codebase_path,
             scope=scope,
-            run_dir=resolved_run_dir,
+            run_dir=run_dir,
         )
+        resolved_run_dir = analysis_result.run_dir
         validation_result = None
         if validation:
             validation_result = self.run_validation(
@@ -240,9 +242,9 @@ class ExternalStageService:
     def _prepare_run(
         self, run_dir: str | Path | None, codebase_path: str | Path | None
     ) -> tuple[Path, Path]:
-        resolved_run_dir = _resolve_run_dir(run_dir)
-        resolved_run_dir.mkdir(parents=True, exist_ok=True)
         codebase = _resolve_codebase_path(codebase_path or self.codebase_path)
+        resolved_run_dir = _resolve_run_dir(run_dir, codebase)
+        resolved_run_dir.mkdir(parents=True, exist_ok=True)
         return resolved_run_dir, codebase
 
 
@@ -300,13 +302,15 @@ def _resolve_codebase_path(path: str | Path) -> Path:
     return resolved
 
 
-def _resolve_run_dir(run_dir: str | Path | None) -> Path:
+def _resolve_run_dir(
+    run_dir: str | Path | None, codebase_path: Path | None = None
+) -> Path:
     if run_dir is not None:
         return Path(run_dir).resolve()
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    return (
-        Path.cwd() / "results" / "external_stages" / f"{stamp}_{uuid4().hex}"
-    ).resolve()
+    return resolve_path_within_root(
+        default_results_dir(codebase_path), f"external_stages/{stamp}_{uuid4().hex}"
+    )
 
 
 def _write_json(

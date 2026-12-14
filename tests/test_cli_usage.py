@@ -150,9 +150,8 @@ def test_interactive_command_prints_usage_and_persists_run(monkeypatch, tmp_path
     assert any("Token usage (ask)" in line for line in captured)
     assert any("Session token usage" in line for line in captured)
     assert any("Usage saved to" in line for line in captured)
-    usage_files = sorted((tmp_path / "results").glob("metis_usage_*.json"))
-    assert usage_files
-    payload = json.loads(usage_files[-1].read_text(encoding="utf-8"))
+    (usage_file,) = (tmp_path / ".metis/results").glob("metis_usage_*.json")
+    payload = json.loads(usage_file.read_text(encoding="utf-8"))
     assert payload["totals"]["total_tokens"] == 14
     assert payload["commands"][0]["command_name"] == "ask"
 
@@ -162,7 +161,7 @@ def test_interactive_help_does_not_persist_usage(monkeypatch, tmp_path):
 
     assert not any("Token usage (help)" in line for line in captured)
     assert not any("Session token usage" in line for line in captured)
-    assert not (tmp_path / "results").exists()
+    assert not (tmp_path / ".metis/results").exists()
 
 
 def test_interactive_eof_finalizes_usage(monkeypatch, tmp_path):

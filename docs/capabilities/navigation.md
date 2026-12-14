@@ -16,8 +16,8 @@ the codebase root, including when the input path is absolute. Native grep may
 prefix relative paths with `./`.
 
 Navigation uses native `grep` and `find` when they support the required options.
-With a profile, or if a tool or option is missing, Metis uses the time-limited
-Python fallback.
+With a profile or active `.metisignore` rules, or if a tool or option is missing,
+Metis uses the time-limited Python fallback.
 
 The packaged graph grants navigation to `simple_llm_review` and `triage`.
 Discovery uses it to resolve missing evidence in callers, definitions,
@@ -46,6 +46,10 @@ Execution boundaries:
   with `~` with `./` to avoid home-directory expansion.
 - Recursive searches do not follow symlinks. Direct paths may resolve symlinks
   only within the codebase root.
+- Navigation rejects direct reads when the requested path or its resolved target
+  matches `.metisignore`. Recursive searches apply the same rules before reading
+  files and limiting results. Review path filters still allow navigation to
+  supporting evidence outside the review selection.
 - `.metis` state and unchanged registered reports are excluded from reads and
   searches; edited reports remain available. Unreadable registry data fails the operation.
 - The configured timeout covers waiting for other subprocesses and traversal;

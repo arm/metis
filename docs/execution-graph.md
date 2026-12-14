@@ -318,13 +318,20 @@ The `.sarif`, `.html`, `.csv`, or `.json` extension selects its format. Each
 explicit path is preserved; the first path assigned to a stage supplies the
 basename for that stage's requested formats that have no explicit path. If
 Review and Triage both request an explicitly named format, its paths apply to
-the later Triage result; Review uses a timestamped `graph_review` path to keep
-the files distinct. A result node's YAML `filename` is used only when the CLI
-does not supply an output path. When neither CLI nor YAML supplies a filename,
-a graph run writes
-`results/graph_review_<timestamp>_<unique-id>.<format>` and
-`results/graph_triage_<timestamp>_<unique-id>.<format>` for the formats requested by each
-stage. Supported formats are SARIF, JSON, HTML, and CSV. Conflicting effective
+the later Triage result. Review gets a separate generated path. A result node's
+YAML `filename` is used only when the CLI does not supply an output path.
+Relative CLI and YAML destinations resolve from the working directory.
+
+Metis writes generated reports and usage summaries to `.metis/results/` under
+`--codebase-path`, even when you run the CLI from another directory.
+Graph filenames use `graph_review_<timestamp>_<unique-id>.<format>` and
+`graph_triage_<timestamp>_<unique-id>.<format>`. External stages use a unique
+subdirectory of `.metis/results/external_stages/` unless you specify `run_dir`.
+Review and navigation skip Metis state automatically. Reports saved elsewhere
+in the codebase are registered so they stay excluded until edited.
+Existing files in `results/` are left in place.
+
+Supported formats are SARIF, JSON, HTML, and CSV. Conflicting effective
 YAML destinations are rejected before writing, including case and Unicode aliases on
 filesystems that equate those names. JSON, SARIF, HTML, and CSV replace
 the destination atomically after a complete write, preserving the prior file if

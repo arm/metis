@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import logging
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -16,7 +15,8 @@ from typing import TYPE_CHECKING
 import pathspec
 from llama_index.core.node_parser import SentenceSplitter
 
-from metis.generated_artifacts import generated_artifact_paths
+from metis.source_visibility import SourceVisibility
+from metis.utils import read_file_content
 from metis.utils import resolve_path_within_root
 
 from .runtime import EngineConfig
@@ -27,8 +27,6 @@ from .source.profile import ProfileFiles
 
 if TYPE_CHECKING:
     from .stages.review.models import ReviewCommand
-
-logger = logging.getLogger("metis")
 
 
 def _matches_suffix_pattern(name: str, pattern: str) -> bool:
@@ -43,14 +41,21 @@ def _matches_suffix_pattern(name: str, pattern: str) -> bool:
 class _SourceScope:
     request: ReviewCommand | None = None
     profile: ProfiledSourceArtifact | None = None
+    rules: tuple[tuple[str, ...], pathspec.GitIgnoreSpec | None] | None = None
+    guidance: str | None = None
 
 
 class EngineRepository:
-    def __init__(self, config: EngineConfig, state: EngineState):
+    def __init__(
+        self,
+        config: EngineConfig,
+        state: EngineState,
+        *,
+        load_repository_prompt: bool = False,
+    ):
+        self._load_repository_prompt = load_repository_prompt
         self._config = config
         self._state = state
-        self._metisignore_loaded = False
-        self._metisignore_spec: pathspec.GitIgnoreSpec | None = None
         self._metisignore_lock = Lock()
         self._review_path_specs: dict[
             str, tuple[tuple[str, ...], pathspec.GitIgnoreSpec]
@@ -65,11 +70,23 @@ class EngineRepository:
         scope = _SourceScope(request)
         token = self._sources.set(scope)
         try:
+            if (
+                request is not None
+                and self._load_repository_prompt
+                and self._config.custom_prompt_text is None
+            ):
+                prompt = self.source_visibility().resolve(".metis.md")
+                if prompt is not None and prompt.is_file():
+                    scope.guidance = read_file_content(str(prompt))
             yield
         finally:
             self._sources.reset(token)
             if scope.profile is not None:
                 scope.profile.close()
+
+    @property
+    def custom_prompt_text(self) -> str | None:
+        return self._sources.get().guidance or self._config.custom_prompt_text
 
     @property
     def review_request(self) -> ReviewCommand | None:
@@ -205,14 +222,13 @@ class EngineRepository:
         return base_path, os.path.relpath(path, base_path)
 
     def resolve_metisignore_path(self) -> str | None:
-        metisignore_file = self._config.metisignore_file
+        metisignore_file = getattr(self._config, "metisignore_file", None)
         if not metisignore_file:
             return None
         if os.path.isabs(metisignore_file):
             return metisignore_file
-        return os.path.abspath(
-            os.path.join(self._config.codebase_path, metisignore_file)
-        )
+        root = Path(self._config.codebase_path).absolute()
+        return str(resolve_path_within_root(root, root / metisignore_file))
 
     def normalize_match_path(self, path: str) -> str:
         base_path = os.path.abspath(self._config.codebase_path)
@@ -233,25 +249,47 @@ class EngineRepository:
         return bool(spec and spec.match_file(self.normalize_match_path(path)))
 
     def load_metisignore(self) -> pathspec.GitIgnoreSpec | None:
-        if self._metisignore_loaded:
-            return self._metisignore_spec
-        with self._metisignore_lock:
-            if self._metisignore_loaded:
-                return self._metisignore_spec
-            metisignore_path = self.resolve_metisignore_path()
-            try:
-                if not metisignore_path:
-                    logger.debug("No MetisIgnore file provided")
-                else:
-                    with open(metisignore_path, "r") as metisignore_file:
-                        self._metisignore_spec = pathspec.GitIgnoreSpec.from_lines(
-                            metisignore_file, backend="simple"
-                        )
-                    logger.info(f"MetisIgnore file loaded: {metisignore_path}")
-            except FileNotFoundError:
-                logger.debug(f"MetisIgnore file not loaded {metisignore_path}")
-            self._metisignore_loaded = True
-            return self._metisignore_spec
+        return self._ignore_rules()[1]
+
+    def _ignore_patterns(self) -> tuple[str, ...] | None:
+        path = self.resolve_metisignore_path()
+        if path is None:
+            return None
+        try:
+            if not os.path.isfile(path) and os.path.exists(path):
+                raise ValueError("Metis ignore rules must be a regular file")
+            with open(path, encoding="utf-8") as rules:
+                return tuple(rules)
+        except FileNotFoundError:
+            return None
+
+    def _ignore_rules(
+        self, *, refresh: bool = False
+    ) -> tuple[tuple[str, ...], pathspec.GitIgnoreSpec | None]:
+        scope = self._sources.get()
+        if refresh or scope.rules is None:
+            with self._metisignore_lock:
+                if refresh or scope.rules is None:
+                    patterns = self._ignore_patterns()
+                    spec = (
+                        self._review_path_spec("ignore", patterns)
+                        if patterns is not None
+                        else None
+                    )
+                    scope.rules = (patterns or (), spec)
+        return scope.rules
+
+    def source_visibility(self, *, timeout_seconds: float = 5.0) -> SourceVisibility:
+        # A previous stage may have published a report or created source files.
+        patterns, spec = self._ignore_rules(
+            refresh=self._sources.get() is self._installed
+        )
+        return SourceVisibility(
+            self._config.codebase_path,
+            patterns,
+            spec=spec,
+            timeout_seconds=timeout_seconds,
+        )
 
     def handle_discovery_error(
         self, error: OSError, *, discovery_root: str | None = None
@@ -294,16 +332,14 @@ class EngineRepository:
         )
         if any(part.casefold() == ".metis" for part in relative_base.parts):
             return []
-        metisignore_spec = self.load_metisignore()
-        generated_paths = generated_artifact_paths(self._config.codebase_path)
+        visibility = self.source_visibility()
         return [
             path
             for path in self._source_paths(base_path, relative_base)
-            if (not generated_paths or Path(path).resolve() not in generated_paths)
-            and self.is_code_file_selected(
+            if self.is_code_file_selected(
                 path,
                 include_suffixed_sources=include_suffixed_sources,
-                metisignore_spec=metisignore_spec,
+                visibility=visibility,
                 apply_review_filters=apply_review_filters,
             )
         ]
@@ -334,6 +370,7 @@ class EngineRepository:
         *,
         include_suffixed_sources: bool = False,
         metisignore_spec: pathspec.GitIgnoreSpec | None = None,
+        visibility: SourceVisibility | None = None,
         apply_review_filters: bool = True,
     ) -> bool:
         base_path = os.path.abspath(self._config.codebase_path)
@@ -372,24 +409,24 @@ class EngineRepository:
             not in self.get_all_supported_code_extensions()
         ):
             return False
-        if metisignore_spec is None:
-            metisignore_spec = self.load_metisignore()
         if metisignore_spec and metisignore_spec.match_file(rel_path):
             return False
-        if not apply_review_filters:
-            return True
-        include_paths = self._config.review_code_include_paths
-        if include_paths and not self._review_path_spec(
-            "include", include_paths
-        ).match_file(rel_path):
-            return False
-        exclude_paths = self._config.review_code_exclude_paths
-        return not (
-            exclude_paths
-            and self._review_path_spec("exclude", exclude_paths).match_file(rel_path)
-        )
+        if apply_review_filters:
+            include_paths = self._config.review_code_include_paths
+            if include_paths and not self._review_path_spec(
+                "include", include_paths
+            ).match_file(rel_path):
+                return False
+            exclude_paths = self._config.review_code_exclude_paths
+            if exclude_paths and self._review_path_spec(
+                "exclude", exclude_paths
+            ).match_file(rel_path):
+                return False
+        return (visibility or self.source_visibility()).resolve(full_path) is not None
 
-    def _review_path_spec(self, kind: str, paths: list[str]) -> pathspec.GitIgnoreSpec:
+    def _review_path_spec(
+        self, kind: str, paths: list[str] | tuple[str, ...]
+    ) -> pathspec.GitIgnoreSpec:
         patterns = tuple(paths)
         with self._review_path_lock:
             cached = self._review_path_specs.get(kind)

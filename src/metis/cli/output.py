@@ -16,6 +16,7 @@ from uuid import uuid4
 from rich.markup import escape
 
 from metis import runlog
+from metis.generated_artifacts import default_results_dir
 from metis.generated_artifacts import generated_artifact_publication
 from metis.json_io import write_json_atomic
 from metis.json_io import JsonSnapshot
@@ -87,10 +88,15 @@ def output_path_identity(output_file: str | Path) -> Path:
     return Path(normalize("NFC", identity) if normalizes_unicode else identity)
 
 
-def generated_results_base(prefix: str, suffix: str = "") -> Path:
-    """Return a fresh timestamped, unique path under ``results/``."""
+def generated_results_base(
+    prefix: str, suffix: str = "", *, codebase_path: str | Path | None = None
+) -> Path:
+    """Return a fresh path under the codebase's private results directory."""
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return Path("results") / f"{prefix}_{timestamp}_{uuid4().hex}{suffix}"
+    name = f"{prefix}_{timestamp}_{uuid4().hex}{suffix}"
+    if Path(name).name != name:
+        raise ValueError("Generated report names must not contain directories")
+    return default_results_dir(codebase_path) / name
 
 
 def output_files_for_formats(
@@ -101,10 +107,21 @@ def output_files_for_formats(
     generated_output: bool = False,
     reserved_paths: set[Path] | None = None,
     fallback_base: Path | None = None,
+    codebase_path: str | Path | None = None,
+    generated_bases: dict[str, str] | None = None,
 ) -> list[str]:
+    def generated_base() -> Path:
+        # Planning and publication must agree on the same generated destination.
+        if generated_bases is not None and command in generated_bases:
+            return Path(generated_bases[command])
+        path = generated_results_base(command, codebase_path=codebase_path)
+        if generated_bases is not None:
+            generated_bases[command] = str(path)
+        return path
+
     configured = tuple(dict.fromkeys(formats))
     provided = list(output_files or ())
-    base = Path(provided[0]) if provided else generated_results_base(command)
+    base = Path(provided[0]) if provided else generated_base()
 
     selected = [] if generated_output else provided
     selected_paths = {output_path_identity(path) for path in selected}
@@ -127,7 +144,7 @@ def output_files_for_formats(
         identity = output_path_identity(candidate)
         if identity in reserved:
             if fallback_base is None:
-                fallback_base = generated_results_base(command)
+                fallback_base = generated_base()
             candidate = fallback_base.with_suffix(f".{format_name}")
             identity = output_path_identity(candidate)
         if identity in reserved or identity in selected_paths:
@@ -146,6 +163,7 @@ def graph_output_files(
     partial=False,
     generated_bases=None,
     planned=False,
+    codebase_path=None,
 ):
     """Plan declared destinations before execution or select validated reports afterwards."""
     review = outputs.get("review", {})
@@ -229,14 +247,6 @@ def graph_output_files(
     ):
         if not formats:
             continue
-        # Reuse the same fallback when publishing a stream planned before execution.
-        fallback = None
-        if generated_bases is not None:
-            if stage not in generated_bases:
-                generated_bases[stage] = str(
-                    generated_results_base(f"graph_{stage}", ".json")
-                )
-            fallback = generated_bases[stage]
         selected = stage_files[stage]
         generated = not selected
         if not explicit_output and filename is not None:
@@ -245,15 +255,14 @@ def graph_output_files(
             base = Path(output_files[0])
             stem = base.stem.removeprefix("graph_")
             selected = [str(base.with_name(f"graph_{stage}_{stem}"))]
-        elif not selected and fallback:
-            selected = [fallback]
         stage_files[stage] = output_files_for_formats(
             selected,
             formats,
             command=f"graph_{stage}",
             generated_output=generated,
             reserved_paths={Path(path) for path in stage_files[other]},
-            fallback_base=Path(fallback) if fallback else None,
+            codebase_path=codebase_path,
+            generated_bases=generated_bases,
         )
     return stage_files
 
@@ -286,6 +295,7 @@ def save_graph_outputs(
             generated_output=generated_output,
             partial=partial or pending_error is not None,
             generated_bases=generated_bases,
+            codebase_path=codebase_path,
         )
         if command == "review":
             display = findings

@@ -91,6 +91,9 @@ def test_cli_executes_installed_extension_and_publishes_reports(
     config_file = "custom-config.yml" if explicit else "metis.yaml"
     write_execution_config(tmp_path / config_file, graph)
     arguments = ["--log-workflow-debug", "--log-workflow-debug-path", "trace.ndjson"]
+    root = tmp_path / "checkout"
+    root.mkdir()
+    arguments.extend(["--codebase-path", str(root)])
     if verbose:
         arguments.append("--verbose")
     if explicit:
@@ -110,8 +113,10 @@ def test_cli_executes_installed_extension_and_publishes_reports(
     json_path = (
         tmp_path / "report.json"
         if explicit
-        else next((tmp_path / "results").glob("graph_review_*.json"))
+        else next((root / ".metis/results").glob("graph_review_*.json"))
     )
+    assert not (tmp_path / "results").exists()
+    assert not (root / ".metis/generated_artifacts.sqlite3").exists()
     report = json.loads(json_path.read_text())
     assert report["reviews"][0]["reviews"][0]["id"] == "e2e-1"
     sarif = json.loads(json_path.with_suffix(".sarif").read_text())
@@ -262,7 +267,7 @@ def test_cli_preserves_valid_findings_when_sarif_producer_fails(
     report_path = (
         tmp_path / "report.json"
         if explicit
-        else next((tmp_path / "results").glob("*.json"))
+        else next((tmp_path / ".metis/results").glob("graph_review_*.json"))
     )
     assert (
         json.loads(report_path.read_text())["reviews"][0]["reviews"][0]["id"] == "e2e-1"
@@ -322,7 +327,7 @@ def test_interactive_cli_rejects_bad_arguments_and_recovers_without_outputs(
     assert completed.stdout.count("does not accept positional arguments") >= 3
     assert "--output-file requires a filename" in completed.stdout
     assert "Goodbye" in completed.stdout
-    assert not (tmp_path / "results").exists()
+    assert not (tmp_path / ".metis/results").exists()
     assert not list(tmp_path.glob("*.json"))
 
 
@@ -337,7 +342,7 @@ def test_cli_reports_config_path_errors_without_traceback(
     assert "Error:" in completed.stdout
     assert "Traceback" not in completed.stderr
     assert not (tmp_path / "events.jsonl").exists()
-    assert not (tmp_path / "results").exists()
+    assert not (tmp_path / ".metis/results").exists()
 
 
 @pytest.mark.parametrize(
@@ -352,7 +357,7 @@ def test_cli_reports_invalid_yaml_before_engine_setup(
     assert "Error:" in completed.stdout
     assert "Traceback" not in completed.stderr
     assert not (tmp_path / "events.jsonl").exists()
-    assert not (tmp_path / "results").exists()
+    assert not (tmp_path / ".metis/results").exists()
 
 
 @pytest.mark.parametrize("root_name", ["~", "~metis-unknown-user"])

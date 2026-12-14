@@ -52,8 +52,10 @@ no periodic full-report rewrites or configurable checkpoint intervals.
 
 ## Output
 
-`--output-file` selects destinations and formats; otherwise the result node's
-`filename` is used, falling back to updating the input file. No separate
+`--output-file` selects destinations and formats. Otherwise Metis uses the
+result node's `filename` if configured. Without either setting, graph runs
+write to `.metis/results/` under the codebase and the interactive `triage`
+command updates its input file. No separate
 `.checkpoint.sarif` is produced. Remove `triage_checkpoint_every` from existing
 configuration files. Journal batching is automatic.
 

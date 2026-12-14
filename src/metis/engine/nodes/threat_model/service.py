@@ -35,7 +35,7 @@ from metis.memory import MemoryService
 from metis.memory.fingerprints import file_fingerprint
 from metis.memory.fingerprints import input_fingerprint
 from metis.memory.fingerprints import repo_fingerprint
-from metis.utils import resolve_path_within_root
+from metis.source_visibility import SourceVisibility
 from metis.utils import split_snippet
 from metis.utils import string_list
 
@@ -142,7 +142,7 @@ def initialize_threat_model_memory(
         Path(config.codebase_path).expanduser().absolute(),
         threat_config,
         supported_extensions=supported_extensions,
-        is_metisignored=repository.is_metisignored,
+        visibility=repository.source_visibility(),
         onerror=partial(
             repository.handle_discovery_error, discovery_root=str(repo_root)
         ),
@@ -736,7 +736,7 @@ def _find_threat_sources(
     threat_config: dict[str, Any],
     *,
     supported_extensions: set[str],
-    is_metisignored: Callable[[str], bool],
+    visibility: SourceVisibility,
     onerror: Callable[[OSError], None],
 ) -> list[ThreatSource]:
     logical_root = repo_root
@@ -769,15 +769,18 @@ def _find_threat_sources(
         for path in _glob_threat_sources(
             repo_root, pattern_path.parts, onerror=onerror
         ):
-            resolved = _safe_repo_path(repo_root, path)
-            if (
-                resolved is None
-                or resolved.suffix.lower() not in supported_extensions
-                or is_metisignored(path.relative_to(repo_root).as_posix())
-                or is_metisignored(resolved.relative_to(repo_root).as_posix())
-            ):
+            if path.is_symlink():
                 continue
-            resolved_paths.add(resolved)
+            try:
+                source = visibility.resolve(path)
+            except (OSError, ValueError):
+                continue
+            if (
+                source is not None
+                and source.is_file()
+                and source.suffix.lower() in supported_extensions
+            ):
+                resolved_paths.add(source.resolve())
 
     return [
         ThreatSource(path=resolved, source="configured_pattern")
@@ -818,16 +821,3 @@ def _dedupe_distilled_claims(claims: list[dict[str, Any]]) -> list[dict[str, Any
             continue
         existing["source_refs"] = source_refs
     return deduped
-
-
-def _safe_repo_path(
-    repo_root: Path,
-    path: Path,
-) -> Path | None:
-    if path.is_symlink():
-        return None
-    try:
-        resolved = resolve_path_within_root(repo_root, path)
-    except (OSError, ValueError):
-        return None
-    return resolved if resolved.is_file() else None

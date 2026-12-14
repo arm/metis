@@ -45,10 +45,42 @@ It is important to distinguish between these configuration options and the globa
 
 | Feature | Scope | Impact on Context |
 | :--- | :--- | :--- |
-| **`.metisignore`** | **Global** | Files are excluded from Metis visibility, including review traversal and index construction (for example, `.venv`, `dist`, `node_modules`). |
-| **Review Paths** | **Command-Specific** | Files are skipped only by `review_code`; they remain available to targeted commands and local evidence tools. |
+| **`.metisignore`** | **Source access** | Excludes files from code and directory discovery, file and patch review, CodeGraph, navigation, automatic guidance and configured threat sources. |
+| **Review Paths** | **Target selection** | Narrows `review_code` and `review_dir`. Other visible files remain available to file and patch review and local evidence tools. |
 
-**The Logic:** You generally don't want Metis to spend review time on generated types, declarations, or interface-only files. Review paths let you narrow what `review_code` audits without making those files globally invisible.
+Use a root-level `.metisignore` or set `metis_engine.metisignore_file`.
+Metis reads the rules for each execution, including successive interactive
+commands. A relative ignore file must resolve inside the codebase. An explicit
+absolute path can point to a shared rules file. Metis does not import `.gitignore`.
+
+For example, keep generated sources available as context by excluding them
+with review paths. Keep local credentials and build caches out of source
+reads with these lines in `.metisignore`.
+
+```gitignore
+.git/
+.env
+.venv/
+node_modules/
+```
+
+Metis checks both the requested path and the destination of a symlink.
+Use the on-disk spelling of each component when ignore rules are active.
+Direct file review rejects excluded targets. Discovery and patch review
+skip excluded files. Review and navigation skip `.metis/` directories and
+their contents, including default [reports and usage summaries](../execution-graph.md)
+in `.metis/results/`. They also skip unchanged registered reports elsewhere
+in the codebase, even if a pattern would include them.
+
+Patch review checks both the old and new paths against these rules. It
+recognizes standard and mnemonic Git prefixes in either direction, including
+`git diff -R`. Keep the `diff --git` header so Metis can identify both
+prefixes on additions. With `--no-prefix`, Git's rename and copy metadata
+preserve literal directory names. Without that metadata, a comparison of
+`b/file.py` and `a/file.py` looks like a reverse diff of `file.py`.
+Use Git's default prefixes for such comparisons.
+
+An explicit `--custom-prompt` is a trusted input and may live outside the codebase.
 
 ---
 

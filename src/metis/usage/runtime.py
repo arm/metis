@@ -16,6 +16,8 @@ from .collector import UsageCollector
 from .context import usage_operation, usage_scope
 from .langchain import UsageCallbackHandler
 from .llamaindex import UsageLlamaIndexHandler
+from metis.generated_artifacts import default_results_dir
+from metis.generated_artifacts import generated_artifact_publication
 from metis.json_io import write_json_atomic
 from metis.runlog.langchain import RUNLOG_CALLBACK_HANDLER
 from metis.utils import utc_now_iso as _utc_now
@@ -60,7 +62,7 @@ class UsageHooks:
 
 class UsageRuntime:
     def __init__(self, codebase_path: str | Path):
-        self.codebase_path = str(codebase_path)
+        self.codebase_path = str(Path(codebase_path).absolute())
         self.started_at = _utc_now()
         self.collector = UsageCollector()
         self.langchain_handler = UsageCallbackHandler(self.collector)
@@ -141,7 +143,8 @@ class UsageRuntime:
 
     def default_output_path(self) -> str:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        return str(Path("results") / f"metis_usage_{timestamp}_{uuid4().hex}.json")
+        directory = default_results_dir(self.codebase_path)
+        return str(directory / f"metis_usage_{timestamp}_{uuid4().hex}.json")
 
     def build_persisted_payload(self) -> dict[str, Any]:
         # Read commands first so concurrently completed work cannot exceed totals.
@@ -160,5 +163,6 @@ class UsageRuntime:
         target = Path(output_path or self.default_output_path())
         payload = self.build_persisted_payload()
         target.parent.mkdir(parents=True, exist_ok=True)
-        write_json_atomic(target, payload, indent=2)
+        with generated_artifact_publication(self.codebase_path, target):
+            write_json_atomic(target, payload, indent=2)
         return str(target)

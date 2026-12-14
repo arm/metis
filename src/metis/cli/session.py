@@ -4,6 +4,7 @@
 import argparse
 import logging
 import shlex
+import sys
 from concurrent.futures import CancelledError
 from contextlib import nullcontext
 from copy import copy
@@ -77,8 +78,11 @@ def determine_output_file(cmd, args, cmd_args):
 
     args.output_file = overrides or list(args.output_file or ())
     args._metis_generated_output = cmd != "triage" and not args.output_file
-    if args._metis_generated_output:
-        args.output_file = [str(generated_results_base(cmd, ".json"))]
+    if args._metis_generated_output and cmd not in {"graph", "index", "update"}:
+        path = generated_results_base(
+            cmd, ".json", codebase_path=getattr(args, "codebase_path", None)
+        )
+        args.output_file = [str(path)]
 
 
 def resolve_custom_prompt(args):
@@ -91,8 +95,7 @@ def resolve_custom_prompt(args):
             "It must exist and have .md or .txt extension.",
             args.quiet,
         )
-    default = Path(args.codebase_path) / ".metis.md"
-    return read_file_content(str(default)) if default.is_file() else None
+    return None
 
 
 def build_engine(args, runtime):
@@ -128,6 +131,7 @@ def build_engine(args, runtime):
         embedding_provider=embedding_provider,
         vector_backend=vector_backend,
         custom_prompt_text=resolve_custom_prompt(args),
+        load_repository_prompt=True,
         usage_runtime=usage_runtime,
         runlog=getattr(args, "_metis_runlog", None),
         **engine_runtime,
@@ -151,8 +155,13 @@ def finalize_cli_session(engine, args):
 
 
 def finalize_cli_session_and_close(engine, args, farewell):
+    pending = sys.exception()
     try:
         finalize_cli_session(engine, args)
+    except (OSError, ValueError) as exc:
+        if not isinstance(pending, CancelledError):
+            raise
+        pending.add_note(f"Saving usage also failed: {exc}")
     finally:
         close_fn = getattr(engine, "close", None)
         if callable(close_fn):
@@ -277,6 +286,7 @@ def _execute_graph_with_progress(
         planned=True,
         generated_output=getattr(args, "_metis_generated_output", False),
         generated_bases=generated_bases,
+        codebase_path=getattr(args, "codebase_path", None),
     )
     destinations = streaming_output_files(paths, export_directory)
     kwargs = {

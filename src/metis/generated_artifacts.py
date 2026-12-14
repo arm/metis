@@ -10,6 +10,20 @@ import time
 from metis.utils import resolve_path_within_root
 
 
+def _state_dir(root: Path) -> Path:
+    state = resolve_path_within_root(root, ".metis")
+    if state == root:
+        raise ValueError("Metis state cannot be the codebase root")
+    return state
+
+
+def default_results_dir(codebase_path: str | Path | None = None) -> Path:
+    """Keep generated reports inside the codebase's private state directory."""
+    return resolve_path_within_root(
+        _state_dir(Path(codebase_path or ".").resolve()), "results"
+    )
+
+
 def _fingerprint(path: Path) -> str:
     metadata = path.stat()
     return ":".join(
@@ -38,7 +52,11 @@ def generated_artifact_publication(
     except ValueError:
         yield
         return
-    database = root / ".metis/generated_artifacts.sqlite3"
+    state = _state_dir(root)
+    if output.is_relative_to(state):
+        yield
+        return
+    database = state / "generated_artifacts.sqlite3"
     if database.is_symlink():
         raise OSError(f"Refusing symlinked generated artifact registry: {database}")
     database = resolve_path_within_root(root, database)

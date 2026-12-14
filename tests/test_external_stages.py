@@ -57,7 +57,10 @@ def test_external_stage_cancellation_reaps_process(monkeypatch, already_exited):
     assert process.communicate.await_count == 2
 
 
-def test_external_stage_pipeline_invokes_black_boxes_and_applies_decisions(tmp_path):
+@pytest.mark.parametrize("explicit", [True, False])
+def test_external_stage_pipeline_invokes_black_boxes_and_applies_decisions(
+    tmp_path, explicit
+):
     codebase = tmp_path / "codebase"
     codebase.mkdir()
     (codebase / "unsafe.c").write_text("gets(buf);\n", encoding="utf-8")
@@ -99,9 +102,13 @@ def test_external_stage_pipeline_invokes_black_boxes_and_applies_decisions(tmp_p
         analysis="fake",
         validation="fake",
         prompt="find security issues in this codebase",
-        run_dir=tmp_path / "run",
+        run_dir=tmp_path / "run" if explicit else None,
     )
 
+    if explicit:
+        assert result.run_dir == tmp_path / "run"
+    else:
+        assert result.run_dir.parent == codebase / ".metis/results/external_stages"
     assert result.analysis.output_sarif.is_file()
     assert result.validation is not None
     assert result.validation.validated_sarif.is_file()

@@ -15,7 +15,6 @@ from metis.engine.concurrency import _cancellation_checkpoint
 from metis.engine.repository import EngineRepository
 from metis.engine.stages.review.scope import patch_entries
 from metis.engine.stages.review.scope import select_review_targets
-from metis.utils import resolve_path_within_root
 
 from .compiler import CompilerCommand
 from .database import CompilationDatabase
@@ -97,17 +96,18 @@ def review_database(
     request = repository.review_request
     targets = None
     if not full_profile and request is not None and request.mode != "code":
+        visibility = repository.source_visibility()
         if request.mode == "patch":
             targets = frozenset(
-                resolve_path_within_root(root, root / name)
-                for _, entry, name in patch_entries(str(request.target))
+                target.resolve()
+                for _, entry, name in patch_entries(str(request.target), visibility)
                 if entry.added
-                and not repository.is_metisignored(name)
+                and (target := visibility.resolve(root / name)) is not None
                 and repository.get_plugin_for_path(name) is not None
             )
         else:
             targets = frozenset(
-                resolve_path_within_root(root, name)
+                visibility.require(name).resolve()
                 for name in select_review_targets(repository, request)
             )
     direct = targets is not None and all(

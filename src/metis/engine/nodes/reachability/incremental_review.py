@@ -682,7 +682,7 @@ class IncrementalGraphReviewer:
             self._config.plugin_config,
             plugin.get_prompts(),
             "security_review_file",
-            self._config.custom_prompt_text,
+            self._repository.custom_prompt_text,
             self._config.custom_guidance_precedence,
             self._schema_prompt,
         )

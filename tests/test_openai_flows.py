@@ -179,6 +179,38 @@ def openai_cli(tmp_path, monkeypatch):
     return root, source, config, run
 
 
+def test_review_refreshes_repository_guidance_and_checks_aliases(
+    openai_cli, monkeypatch
+):
+    root, source, config, run = openai_cli
+    prompt = root / ".metis.md"
+    prompt.write_text("local guidance marker")
+    config["metis_engine"]["metisignore_file"] = "rules"
+    command = f"review_file '{source.name}'"
+
+    def commands():
+        yield command
+        (root / "rules").write_text(".metis.md\n")
+        yield command
+        yield "exit"
+
+    inputs = commands()
+    monkeypatch.setattr("prompt_toolkit.prompt", lambda *_a, **_kw: next(inputs))
+    reply = (None, {"reviews": []})
+    first, second = run([reply, reply], arguments=("--interactive", "--quiet"))
+    assert "local guidance marker" in json.dumps(first["input"])
+    assert "local guidance marker" not in json.dumps(second["input"])
+
+    outside = root.parent / "external.md"
+    outside.write_text("explicit guidance marker")
+    (root / "rules").write_text("")
+    prompt.unlink()
+    prompt.symlink_to(outside)
+    run([], exit_code=1)
+    (explicit,) = run([reply], arguments=("--custom-prompt", str(outside)))
+    assert "explicit guidance marker" in json.dumps(explicit["input"])
+
+
 @pytest.mark.parametrize("hook_environment", ["private-index", "repository"])
 def test_openai_cli_preserves_enclosing_repository(
     tmp_path, monkeypatch, request, hook_environment

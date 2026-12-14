@@ -201,7 +201,11 @@ class MetisEngine:
             code_exts=set(language_registry.supported_code_extensions()),
         )
         self._state = EngineState()
-        self.repository = EngineRepository(self._config, self._state)
+        self.repository = EngineRepository(
+            self._config,
+            self._state,
+            load_repository_prompt=kwargs.get("load_repository_prompt", False),
+        )
         selected_capabilities = execution_config.selected_capabilities()
         capability_configurations = dict(capability_settings.configurations)
         capability_configurations["memory"] = memory_config
@@ -379,13 +383,14 @@ class MetisEngine:
         navigation: NavigationCapability | None = None,
     ):
         model = model or self._config.llama_query_model
+        prompt = self.repository.custom_prompt_text
         cache_key = (index is not None, navigation is not None, model)
         cached = self._state.review_graphs.get(cache_key)
-        if cached is not None:
+        if cached is not None and cached.custom_prompt_text == prompt:
             return cached
         with self._state.review_graph_lock:
             cached = self._state.review_graphs.get(cache_key)
-            if cached is not None:
+            if cached is not None and cached.custom_prompt_text == prompt:
                 return cached
             model_tools = (
                 index_model_tools(
@@ -409,7 +414,7 @@ class MetisEngine:
             self._state.review_graphs[cache_key] = ReviewGraph(
                 llm_provider=self._config.llm_provider,
                 plugin_config=self._config.plugin_config,
-                custom_prompt_text=self._config.custom_prompt_text,
+                custom_prompt_text=prompt,
                 custom_guidance_precedence=self._config.custom_guidance_precedence,
                 llama_query_model=model,
                 max_token_length=self._config.max_token_length,
