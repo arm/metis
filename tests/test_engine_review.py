@@ -9,6 +9,7 @@ from concurrent.futures import CancelledError
 from hashlib import sha256
 from pathlib import Path
 from threading import Barrier
+from threading import Event
 from typing import Any
 from unittest.mock import Mock
 
@@ -21,6 +22,7 @@ from metis.cli.utils import save_output
 from metis.engine import ExecutionGraphError
 from metis.engine import MetisEngine
 from metis.engine.capabilities.navigation import NavigationCapability
+from metis.engine.concurrency import _cancellation_checkpoint
 from metis.engine.codegraph import CodeGraph
 from metis.engine.codegraph import FunctionNode
 from metis.engine.execution.contracts import NodeCallbacks
@@ -44,6 +46,7 @@ from metis.engine.stages.review.models import ReviewCommand
 from metis.engine.stages.review.models import ReviewRun
 from metis.engine.stages.review.models import ReviewStatus
 from metis.engine.stages.review.models import StandardReviewResult
+from metis.engine.stages.review.storage import ReviewOutput
 from metis.sarif.triage import TRIAGE_ANNOTATION_KEYS
 from metis.version import __version__ as METIS_VERSION
 
@@ -551,6 +554,7 @@ def test_patch_review_uses_simple_llm_review(engine):
     assert run.result.overall_changes == "No security-relevant change."
     service.review_patch.assert_called_once_with(
         "change.patch",
+        jobs=engine.execution._jobs,
         model=None,
         memory_service=None,
         review_graph=engine._get_review_graph(),
@@ -599,7 +603,8 @@ def test_patch_review_retains_completed_files_after_failure(
     )
 
     run = service.run_review(
-        ReviewCommand(mode="patch", target=str(patch)), jobs=engine.execution._jobs
+        ReviewCommand(mode="patch", target=str(patch)),
+        jobs=engine.execution._jobs.limit(1),
     )
 
     assert run.status is ReviewStatus.INCONCLUSIVE
@@ -614,6 +619,118 @@ def test_patch_review_retains_completed_files_after_failure(
     assert len(run.diagnostics) == 1
     assert run.diagnostics[0].code == "review.file_failed"
     assert "second.c" in run.diagnostics[0].message
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_parallel_patch_keeps_entry_and_summary_order(
+    engine, tmp_path, monkeypatch, workers
+):
+    root = Path(engine.codebase_path)
+    entries = [("first.c", 1), ("second.c", 2), ("first.c", 3)]
+    for name, _number in entries:
+        (root / name).write_text("int value;\n")
+    patch = tmp_path / "parallel.diff"
+    patch.write_text(
+        "".join(
+            f"--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-int value;\n+int value{number};\n"
+            for name, number in entries
+        )
+    )
+    second_finished = Event()
+    first_started = Event()
+    seen = []
+
+    def review(request, *, emit=None, **kwargs):
+        number = next(
+            number
+            for name, number in entries
+            if f"+int value{number};" in request["snippet"]
+        )
+        if workers == 2 and number == 1:
+            first_started.set()
+            assert second_finished.wait(2), "patch files did not run concurrently"
+        if workers == 2 and number == 2:
+            assert first_started.wait(2)
+        seen.append(number)
+        group = {
+            "file": request["relative_file"],
+            "file_path": request["file_path"],
+            "reviews": [{"issue": f"Finding {number}"}],
+        }
+        emit(group)
+        if number == 2:
+            second_finished.set()
+        return {**group, "reviews": []}
+
+    monkeypatch.setattr(
+        "metis.engine.nodes.simple_llm_review.service.summarize_changes",
+        lambda _provider, _path, issues, *_args, **_kwargs: issues,
+    )
+    service = SimpleLlmReviewService(
+        engine._config, engine.repository, lambda *args: Mock(review=review)
+    )
+    target = tmp_path / "parallel.json"
+    with ReviewOutput(target, (), mode="patch") as output:
+        run = service.run_review(
+            ReviewCommand(mode="patch", target=str(patch)),
+            jobs=engine.execution._jobs.limit(workers),
+            emit=output.append,
+            on_summary=output.add_summary,
+            summary_input=output.issues,
+            begin_patch_entry=output.begin_patch_entry,
+        )
+        assert run.status is ReviewStatus.SUCCEEDED
+        output.publish()
+    report = json.loads(target.read_text())
+    assert [group["reviews"][0]["issue"] for group in report["reviews"]] == [
+        "Finding 1",
+        "Finding 2",
+        "Finding 3",
+    ]
+    assert report["overall_changes"] == "Finding 1\n\nFinding 2\n\nFinding 3"
+    assert seen.index(1) < seen.index(3)
+    if workers == 2:
+        assert seen.index(2) < seen.index(1)
+
+
+def test_patch_cancellation_drains_active_review(engine, tmp_path):
+    root = Path(engine.codebase_path)
+    patch = tmp_path / "cancel.diff"
+    patch.write_text(
+        "".join(
+            f"--- a/{name}.c\n+++ b/{name}.c\n@@ -1 +1 @@\n-int a;\n+int b;\n"
+            for name in ("cancel", "active", "queued")
+        )
+    )
+    for name in ("cancel", "active", "queued"):
+        (root / f"{name}.c").write_text("int b;\n")
+    barrier = Barrier(2)
+    drained = Event()
+    seen = []
+
+    def review(request, **kwargs):
+        name = request["relative_file"]
+        seen.append(name)
+        barrier.wait(timeout=2)
+        if name == "cancel.c":
+            raise CancelledError("cancel patch")
+        try:
+            for _ in range(200):
+                _cancellation_checkpoint()
+                drained.wait(0.01)
+            pytest.fail("active patch review was not cancelled")
+        finally:
+            drained.set()
+
+    service = SimpleLlmReviewService(
+        engine._config, engine.repository, lambda *args: Mock(review=review)
+    )
+    with pytest.raises(CancelledError):
+        service.run_review(
+            ReviewCommand(mode="patch", target=str(patch)), jobs=engine.execution._jobs
+        )
+    assert drained.is_set()
+    assert "queued.c" not in seen
 
 
 def test_patch_review_resumes_completed_files(engine, tmp_path, monkeypatch):

@@ -8,11 +8,13 @@ from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import RLock
+from threading import local
 from uuid import uuid4
 
 from metis.generated_artifacts import generated_artifact_publication
 from metis.json_io import JsonArray
 from metis.json_io import JsonJournal
+from metis.json_io import sorted_json_records
 from metis.json_io import write_json_stream_atomic
 from metis.sarif.writer import generate_sarif
 from metis.sarif.writer import iter_sarif_results
@@ -49,6 +51,7 @@ class ReviewOutput:
             )
             self._journal = JsonJournal(self.path)
             self._lock = RLock()
+            self._patch_entry = local()
             self._order = {
                 str(Path(path).absolute()): index for index, path in enumerate(files)
             }
@@ -79,6 +82,7 @@ class ReviewOutput:
     def begin_patch_entry(self, entry_index, file_path):
         file_path = str(Path(file_path).absolute())
         with self._lock:
+            self._patch_entry.order = entry_index
             self._order[file_path] = entry_index
             self._starts[file_path] = self._journal.size
 
@@ -142,14 +146,28 @@ class ReviewOutput:
                         self._summaries.path, limit=summary_limit
                     ):
                         check_cancelled()
-                        if set(record) != {"summary"} or not isinstance(
-                            record["summary"], str
+                        if (
+                            set(record) != {"summary", "order"}
+                            or not isinstance(record["summary"], str)
+                            or type(record["order"]) is not int
+                            or record["order"] < 0
                         ):
                             raise ValueError("Invalid review journal summary")
                         if record["summary"]:
-                            yield record["summary"]
+                            yield record
 
-                metadata = {**metadata, "overall_changes": "\n\n".join(summaries())}
+                with sorted_json_records(
+                    summaries(),
+                    key=lambda record: record["order"],
+                    directory=self.directory,
+                    check_cancelled=check_cancelled,
+                ) as ordered_summaries:
+                    metadata = {
+                        **metadata,
+                        "overall_changes": "\n\n".join(
+                            record["summary"] for record in ordered_summaries
+                        ),
+                    }
             written = 0
             sarif = self.target.suffix.lower() == ".sarif"
             with normalize_finding_ids(
@@ -207,7 +225,12 @@ class ReviewOutput:
         if self._summaries is None or not isinstance(summary, str):
             raise ValueError("Invalid patch review summary")
         with self._lock:
-            self._summaries.append({"summary": summary})
+            self._summaries.append(
+                {
+                    "order": getattr(self._patch_entry, "order", self._summaries.count),
+                    "summary": summary,
+                }
+            )
 
     def issues(self, file_path):
         file_path = str(Path(file_path).absolute())

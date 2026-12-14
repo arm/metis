@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from metis import runlog
+from metis.engine.concurrency import _cancellation_checkpoint
 from metis.engine.execution.contracts import NodeJobs
 from metis.engine.helpers import apply_custom_guidance
 from metis.engine.helpers import emit_progress
@@ -104,6 +105,7 @@ class SimpleLlmReviewService:
             result = PatchReviewResult.model_validate(
                 self.review_patch(
                     command.target,
+                    jobs=jobs,
                     model=model,
                     memory_service=memory_service,
                     review_graph=review_graph,
@@ -448,6 +450,7 @@ class SimpleLlmReviewService:
         self,
         patch_file,
         *,
+        jobs: NodeJobs | None = None,
         model: str | None = None,
         memory_service: MemoryService | None = None,
         review_graph: Any | None = None,
@@ -458,14 +461,17 @@ class SimpleLlmReviewService:
         summary_input=None,
         begin_patch_entry=None,
     ):
-        file_reviews = []
-        overall_summaries = []
+        file_reviews = {}
+        overall_summaries = {}
+        failures_by_index = {}
         metisignore_spec = self._repository.load_metisignore()
         graph = review_graph or self._review_graph_factory(None, model)
-        for entry_index, file_diff, patch_path in patch_entries(patch_file):
+
+        def review_entry(entry):
+            entry_index, file_diff, patch_path = entry
             plugin = self._repository.get_plugin_for_path(patch_path)
             if not plugin:
-                continue
+                return
             language_prompts = plugin.get_prompts()
             source_map = None
             try:
@@ -477,7 +483,7 @@ class SimpleLlmReviewService:
                 abs_path = str(source_path)
                 relative_path = self._repository.normalize_match_path(abs_path)
                 if self._repository.is_metisignored(abs_path, spec=metisignore_spec):
-                    continue
+                    return
                 view = self._repository.source_view_for_path(
                     abs_path, require_language_match=False
                 )
@@ -490,7 +496,7 @@ class SimpleLlmReviewService:
                     )
                 else:
                     if not view.canonical.strip():
-                        continue
+                        return
                     source_map = SourceMap.for_bytes(
                         relative_path,
                         view.canonical,
@@ -499,15 +505,15 @@ class SimpleLlmReviewService:
                     )
                     snippet = _profiled_patch(file_diff, source_map)
                     if not snippet:
-                        continue
+                        return
                     original_content = source_map.text
             except CancelledError:
                 raise
             except Exception as exc:
                 if failures is None:
                     raise
-                failures.append(ReviewFileFailure(patch_path, str(exc)))
-                continue
+                failures_by_index[entry_index] = ReviewFileFailure(patch_path, str(exc))
+                return
             if begin_patch_entry is not None:
                 begin_patch_entry(entry_index, abs_path)
             threat_model_context = get_threat_model_context(
@@ -580,10 +586,12 @@ class SimpleLlmReviewService:
                 except Exception as exc:
                     if failures is None:
                         raise
-                    failures.append(ReviewFileFailure(patch_path, str(exc)))
+                    failures_by_index[entry_index] = ReviewFileFailure(
+                        patch_path, str(exc)
+                    )
                     if isinstance(exc, ModelProviderConfigurationError):
-                        break
-                    continue
+                        raise
+                    return
                 if review_dict:
                     issues = "\n".join(
                         summary_input(abs_path)
@@ -628,16 +636,56 @@ class SimpleLlmReviewService:
 
             if review_dict:
                 if emit is None:
-                    file_reviews.append(review_dict)
+                    file_reviews[entry_index] = review_dict
                 elif not review_dict["reviews"]:
                     emit(review_dict)
             if changes_summary:
                 if emit is None or on_summary is None:
-                    overall_summaries.append(changes_summary)
+                    overall_summaries[entry_index] = changes_summary
                 if on_summary is not None:
                     on_summary(changes_summary)
-        overall_changes = "\n\n".join(overall_summaries)
-        return {"reviews": file_reviews, "overall_changes": overall_changes}
+
+        entries = tuple(patch_entries(patch_file))
+        try:
+            if jobs is None:
+                for entry in entries:
+                    review_entry(entry)
+            else:
+                groups = {}
+                for entry in entries:
+                    try:
+                        path = str(
+                            (Path(self._config.codebase_path) / entry[2]).resolve()
+                        )
+                    except (OSError, RuntimeError):
+                        path = entry[2]
+                    groups.setdefault(path, []).append(entry)
+
+                def review_file(file_entries):
+                    for entry in file_entries:
+                        _cancellation_checkpoint()
+                        review_entry(entry)
+
+                jobs.with_cancellation(Event()).run(
+                    list(groups.values()),
+                    review_file,
+                    label=None,
+                    result_key=lambda group: group[0][0],
+                )
+        except ModelProviderConfigurationError:
+            if failures is None:
+                raise
+        finally:
+            if failures is not None:
+                failures.extend(
+                    failures_by_index[index] for index in sorted(failures_by_index)
+                )
+        return {
+            "reviews": [file_reviews[index] for index in sorted(file_reviews)],
+            "overall_changes": "\n\n".join(
+                overall_summaries[index] for index in sorted(overall_summaries)
+            ),
+        }
 
 
 def _profiled_patch(file_diff, source_map: SourceMap) -> str:
