@@ -216,7 +216,7 @@ def test_patch_context_can_be_omitted_without_losing_source_anchors(model_tools)
     graph = ReviewGraph(
         provider, {}, None, "", "test-model", 4000, model_tools=model_tools
     )
-    graph._prompt_runner.invoke = Mock(
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(
         return_value=[
             {
                 "code_snippet": "int target;",
@@ -240,8 +240,10 @@ def test_patch_context_can_be_omitted_without_losing_source_anchors(model_tools)
         }
     )
 
-    graph._prompt_runner.invoke.assert_called_once()
-    body = graph._prompt_runner.invoke.call_args.args[0].variables["body_text"]
+    graph._prompt_runner.invoke_reusing_tool_reply.assert_called_once()
+    body = graph._prompt_runner.invoke_reusing_tool_reply.call_args.args[0].variables[
+        "body_text"
+    ]
     assert "FILE: target.c" in body
     assert diff in body and "int filler;" not in body
     assert result["reviews"][0]["anchor"]["start_line"] == 1001
@@ -264,7 +266,7 @@ def test_simple_review_without_tools_bounds_complete_prompts():
         )
         return []
 
-    graph._prompt_runner.invoke = Mock(side_effect=respond)
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(side_effect=respond)
     request = {
         "file_path": "target.c",
         "snippet": "int value;\n" * 500,
@@ -275,13 +277,13 @@ def test_simple_review_without_tools_bounds_complete_prompts():
     }
 
     assert graph.review(request)["reviews"] == []
-    assert graph._prompt_runner.invoke.call_count > 1
+    assert graph._prompt_runner.invoke_reusing_tool_reply.call_count > 1
 
     graph.max_token_length = 1
-    graph._prompt_runner.invoke.reset_mock()
+    graph._prompt_runner.invoke_reusing_tool_reply.reset_mock()
     with pytest.raises(ModelInputLimitError, match="prompt context exceeds"):
         graph.review(request)
-    graph._prompt_runner.invoke.assert_not_called()
+    graph._prompt_runner.invoke_reusing_tool_reply.assert_not_called()
 
 
 @pytest.mark.parametrize("recover", [True, False])
@@ -304,7 +306,7 @@ def test_review_rechunks_after_navigation_overflow(recover):
         accepted.extend(lines)
         return []
 
-    graph._prompt_runner.invoke = Mock(side_effect=respond)
+    graph._prompt_runner.invoke_reusing_tool_reply = Mock(side_effect=respond)
     request = {
         "file_path": "target.py",
         "snippet": "".join(f"value_{index} = {index}\n" for index in range(8)),
@@ -321,4 +323,4 @@ def test_review_rechunks_after_navigation_overflow(recover):
     else:
         with pytest.raises(ModelInputLimitError):
             graph.review(request)
-        assert graph._prompt_runner.invoke.call_count < 20
+        assert graph._prompt_runner.invoke_reusing_tool_reply.call_count < 20

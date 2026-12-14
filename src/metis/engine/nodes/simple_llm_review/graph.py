@@ -262,7 +262,7 @@ class ReviewGraph:
             )
 
         with usage_operation("review_discovery"):
-            return self._prompt_runner.invoke(
+            return self._prompt_runner.invoke_reusing_tool_reply(
                 JsonPromptRequest(
                     model=self.llama_query_model,
                     system_prompt=system_prompt,

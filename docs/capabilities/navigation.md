@@ -69,10 +69,11 @@ Execution boundaries:
   Requests with an output schema finalize directly after the tool-round limit,
   without generating an intermediate plain-text answer. Other requests retain
   their final answer; OpenAI-compatible models keep the tool definitions with
-  `tool_choice: none` to preserve prompt-cache reuse. Schema requests make a
-  LangChain structured-output call, even when the model chose not to call any
-  navigation tool. The final request uses the original task and untrusted tool
-  evidence. Retries reuse the completed tool phase, including when it produced
+  `tool_choice: none` to preserve prompt-cache reuse. Simple review and triage
+  reuse a completed navigation reply when it satisfies their response schema and
+  validation. Otherwise, schema requests
+  make a LangChain structured-output call using the original task and untrusted
+  tool evidence. Retries reuse the completed tool phase, including when it produced
   no evidence. Both phases must fit the configured input budget.
   Discovery sizes source chunks using their rendered prompts and actual line
   numbers, and checks inputs against `max_token_length`. Input overflow during
