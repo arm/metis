@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Collection
+from collections.abc import Generator
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -388,6 +389,17 @@ class NodeJobs(Protocol):
         result_key: Callable[[JobT], object],
         on_complete: Callable[[JobT, int, int], None] | None = None,
     ) -> list[ResultT]: ...
+
+    def run_iter[JobT, ResultT](
+        self,
+        jobs: Iterable[JobT],
+        worker: Callable[[JobT], ResultT],
+        *,
+        total: int,
+        label: str | None,
+        result_key: Callable[[JobT], object],
+        on_complete: Callable[[JobT, int, int], None] | None = None,
+    ) -> Generator[ResultT, None, None]: ...
 
 
 class EmptyNodeConfiguration(BaseModel):

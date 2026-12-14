@@ -3,6 +3,7 @@
 
 from concurrent.futures import CancelledError
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from contextvars import ContextVar
 from contextvars import copy_context
 from threading import Barrier
@@ -74,6 +75,109 @@ def test_jobs_preserve_context_and_none_values_off_the_caller(scheduler):
         assert value.get() == "caller"
     finally:
         value.reset(token)
+
+
+def test_list_jobs_snapshot_input_before_workers_run(scheduler):
+    values = [1, 2, 3]
+
+    def worker(value):
+        values.clear()
+        return value
+
+    assert scheduler.limit(1).run(values, worker, label=None, result_key=str) == [
+        1,
+        2,
+        3,
+    ]
+
+
+def test_streamed_jobs_refill_without_retaining_the_input(scheduler):
+    completed = []
+    release_first = Event()
+
+    def values():
+        for value in range(100):
+            assert value - len(completed) < 2
+            yield value
+
+    def worker(value):
+        if value == 0:
+            assert release_first.wait(WAIT)
+        elif value == 64:
+            release_first.set()
+        return value
+
+    with closing(
+        scheduler.limit(2).run_iter(
+            values(),
+            worker,
+            total=100,
+            label=None,
+            result_key=str,
+            on_complete=lambda value, count, total: completed.append(value),
+        )
+    ) as results:
+        assert sorted(results) == list(range(100))
+    assert completed.index(64) < completed.index(0)
+
+
+@pytest.mark.parametrize("total", [0, 1, 3])
+def test_streamed_jobs_reject_incorrect_counts(scheduler, total):
+    with pytest.raises(ValueError, match="Job iterable"):
+        list(
+            scheduler.limit(1).run_iter(
+                iter([1, 2]),
+                lambda value: value,
+                total=total,
+                label=None,
+                result_key=str,
+            )
+        )
+    assert scheduler.limit(1).run(
+        [4], lambda value: value, label=None, result_key=str
+    ) == [4]
+
+
+def test_closing_streamed_jobs_cancels_and_drains_active_work(scheduler):
+    from metis.engine.concurrency import _cancellation_checkpoint
+
+    started = Event()
+    drained = Event()
+
+    def worker(value):
+        if value == 0:
+            assert started.wait(WAIT)
+            return value
+        started.set()
+        try:
+            for _ in range(200):
+                _cancellation_checkpoint()
+                drained.wait(0.01)
+            pytest.fail("active worker was not cancelled")
+        finally:
+            drained.set()
+
+    results = scheduler.limit(2).run_iter(
+        iter([0, 1, 2]), worker, total=3, label=None, result_key=str
+    )
+    assert next(results) == 0
+    results.close()
+    assert drained.is_set()
+    assert not scheduler._runs
+
+
+def test_stream_input_failure_drains_and_releases_scheduler(scheduler):
+    def values():
+        yield 1
+        raise OSError("input unavailable")
+
+    with pytest.raises(OSError, match="input unavailable"):
+        list(
+            scheduler.limit(1).run_iter(
+                values(), lambda value: value, total=2, label=None, result_key=str
+            )
+        )
+    assert not scheduler._runs
 
 
 def test_results_and_callbacks_follow_completion_order(scheduler):

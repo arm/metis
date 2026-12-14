@@ -4,6 +4,7 @@
 from concurrent.futures import CancelledError
 import json
 import logging
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +13,52 @@ from metis.engine.stages.triage.models import TriageRun
 from metis.engine.stages.triage.service import TriageService
 from metis.engine.stages.triage.storage import TriageStore
 from metis.sarif.models import SarifPayload
+
+
+def test_file_triage_replenishes_past_a_slow_finding(tmp_path, node_jobs):
+    source = tmp_path / "many.sarif"
+    source.write_text(
+        json.dumps(
+            {
+                "version": "2.1.0",
+                "runs": [
+                    {
+                        "results": [
+                            {"message": {"text": str(index)}} for index in range(70)
+                        ]
+                    }
+                ],
+            }
+        )
+    )
+    later_started = Event()
+    completed = []
+
+    def classify(finding, *_args):
+        index = int(finding.message)
+        if index == 0:
+            assert later_started.wait(2), "next findings waited for a batch boundary"
+        elif index == 64:
+            later_started.set()
+        return {"status": "invalid", "reason": "Guarded"}
+
+    def progress(event):
+        if event["event"] == "done":
+            completed.append(int(event["finding"].message))
+
+    with TriageStore(source) as store:
+        assert (
+            TriageService().triage_file(
+                store,
+                classifier=classify,
+                jobs=node_jobs,
+                workers=2,
+                progress_callback=progress,
+            )
+            == 70
+        )
+        assert store.processed == 70
+    assert completed.index(64) < completed.index(0)
 
 
 @pytest.fixture(params=["run", "file"])

@@ -6,6 +6,8 @@ from __future__ import annotations
 import threading
 from collections import deque
 from collections.abc import Callable
+from collections.abc import Generator
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
 from concurrent.futures import CancelledError
@@ -19,6 +21,7 @@ from contextvars import copy_context
 from dataclasses import dataclass
 from dataclasses import field
 from functools import partial
+from itertools import islice
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -122,6 +125,36 @@ class JobScheduler:
         parents: tuple[threading.Event, ...] = (),
         quotas: tuple[_JobQuota, ...] = (),
     ) -> list[ResultT]:
+        queued = tuple(jobs)
+        return list(
+            self.run_iter(
+                queued,
+                worker,
+                total=len(queued),
+                max_concurrency=max_concurrency,
+                cancellation=cancellation,
+                label=label,
+                result_key=result_key,
+                on_complete=on_complete,
+                parents=parents,
+                quotas=quotas,
+            )
+        )
+
+    def run_iter[JobT, ResultT](
+        self,
+        jobs: Iterable[JobT],
+        worker: Callable[[JobT], ResultT],
+        *,
+        total: int,
+        max_concurrency: int,
+        cancellation: threading.Event | None,
+        label: str | None,
+        result_key: Callable[[JobT], object],
+        on_complete: Callable[[JobT, int, int], None] | None,
+        parents: tuple[threading.Event, ...] = (),
+        quotas: tuple[_JobQuota, ...] = (),
+    ) -> Generator[ResultT, None, None]:
         _validate_worker_limit(max_concurrency, "max_concurrency")
         active_worker = self._in_worker.get()
         if active_worker is not None and active_worker.is_set():
@@ -133,8 +166,18 @@ class JobScheduler:
                 parent.is_set() for parent in parents
             ):
                 raise CancelledError("Concurrent jobs were cancelled")
-        if not jobs:
-            return []
+        if type(total) is not int or total < 0:
+            raise ValueError("total must be a nonnegative integer")
+        source = iter(jobs)
+        limit = min(max_concurrency, self._max_workers)
+
+        def take(count):
+            values = list(islice(source, count))
+            if len(values) != count:
+                raise ValueError("Job iterable ended before total")
+            return values
+
+        initial = take(min(total, limit))
 
         def invoke_worker(job: JobT) -> ResultT:
             active_worker = threading.Event()
@@ -162,16 +205,16 @@ class JobScheduler:
                 self._in_worker.reset(token)
 
         run = _JobRun(
-            pending=deque(jobs),
+            pending=deque(initial),
             worker=invoke_worker,
-            max_concurrency=min(max_concurrency, self._max_workers),
+            max_concurrency=limit,
             context=copy_context(),
             cancellation=cancellation,
             parents=parents,
             quotas=quotas,
-            total=len(jobs),
+            total=total,
         )
-        results: list[ResultT] = []
+        submitted = len(initial)
         completed_count = 0
         try:
             self._register(run)
@@ -194,16 +237,24 @@ class JobScheduler:
                         raise run.failure
                     raise CancelledError("Concurrent jobs were cancelled")
                 for job, future in completed:
-                    results.append(future.result())
+                    result = future.result()
                     completed_count += 1
                     if on_complete is not None:
                         on_complete(job, completed_count, run.total)
                     if run.cancelled or self._is_cancelled(run):
                         raise CancelledError("Concurrent jobs were cancelled")
+                    yield result
+                replenished = take(
+                    min(total - submitted, limit - (submitted - completed_count))
+                )
+                submitted += len(replenished)
                 with self._condition:
+                    run.pending.extend(replenished)
                     run.collecting = False
                     self._dispatch_locked()
-            return results
+            sentinel = object()
+            if next(source, sentinel) is not sentinel:
+                raise ValueError("Job iterable exceeded total")
         except BaseException:
             with self._condition:
                 self._cancel_locked(run)
@@ -391,15 +442,38 @@ class _NodeJobs:
         result_key: Callable[[JobT], object],
         on_complete: Callable[[JobT, int, int], None] | None = None,
     ) -> list[ResultT]:
+        queued = tuple(jobs)
+        return list(
+            self.run_iter(
+                queued,
+                worker,
+                total=len(queued),
+                label=label,
+                result_key=result_key,
+                on_complete=on_complete,
+            )
+        )
+
+    def run_iter[JobT, ResultT](
+        self,
+        jobs: Iterable[JobT],
+        worker: Callable[[JobT], ResultT],
+        *,
+        total: int,
+        label: str | None,
+        result_key: Callable[[JobT], object],
+        on_complete: Callable[[JobT, int, int], None] | None = None,
+    ) -> Generator[ResultT, None, None]:
         cancellation = self._cancellation
         parents = self._parents
         if not self._explicit_cancellation:
             if cancellation is not None:
                 parents = (*parents, cancellation)
             cancellation = threading.Event()
-        return self._scheduler.run(
+        yield from self._scheduler.run_iter(
             jobs,
             worker,
+            total=total,
             max_concurrency=self._max_concurrency,
             cancellation=cancellation,
             label=label,

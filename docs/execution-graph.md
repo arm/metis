@@ -974,6 +974,15 @@ not synchronously submit another run to the same scheduler; this raises
 run without blocking other eligible runs. Node submission and graph admission
 do not promise FIFO ordering.
 
+`jobs.run_iter(iterable, worker, total=..., label=..., result_key=...)` yields
+results in completion order without collecting the entire input or output.
+`total` must match the number of input items. Pending, active, and completed
+items awaiting collection together are bounded by the effective worker limit.
+Completion callbacks keep the same arguments and backpressure as `run`.
+Exhaust the iterator or use `contextlib.closing` when stopping early; closing
+cancels and drains its active work. `run` retains its list-returning contract.
+Built-in file triage uses this iterator to replenish individual finding jobs.
+
 Cancellation is cooperative. Each execution owns a root signal, and the runtime
 creates child scopes for its stages and nodes. A child inherits cancellation from
 its ancestors; cancelling it never sets an ancestor or sibling signal.

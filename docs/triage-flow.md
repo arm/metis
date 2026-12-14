@@ -33,9 +33,10 @@ print(result["sarif_path"], result["processed"], result["total"])
 ```
 
 Metis review JSON written to JSON uses `json_path`. Unknown fields and existing
-annotations survive; whitespace may change. Reads use bounded batches of at least
-64 findings, growing to fit the node's worker limit. Each finding is a separate
-job; a batch finishes before the next is loaded.
+annotations survive; whitespace may change. Reads retain at most the node's
+worker limit in pending and active findings.
+Each finding is a separate job; completed jobs release slots immediately so a
+slow finding does not block the next batch of work.
 
 The same models, grants, callbacks and worker limits apply to the file API.
 This API bypasses prerequisite stages and external nodes.
