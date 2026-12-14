@@ -41,7 +41,7 @@ from metis.engine.stages.review.models import StandardReviewResult
 from metis.engine.stages.review.scope import patch_entries
 from metis.engine.stages.review.scope import select_review_targets
 from metis.engine.threat_context_retrieval import get_threat_model_context
-from metis.utils import resolve_path_within_root
+from metis.source_visibility import SourceVisibility
 
 logger = logging.getLogger("metis")
 
@@ -217,6 +217,7 @@ class SimpleLlmReviewService:
         emit=None,
     ) -> TraditionalReviewOutcome:
         review_graph = review_graph or self._review_graph_factory(None, None)
+        visibility = self._repository.source_visibility()
         selected_files: list[str] = list(files)
         remaining_files = selected_files
         reviews_by_path: dict[str, dict[str, Any]] = {}
@@ -236,6 +237,7 @@ class SimpleLlmReviewService:
                         review_graph=review_graph,
                         checkpoint_session=checkpoint_session,
                         cache_only=True,
+                        visibility=visibility,
                     )
                 except CancelledError:
                     raise
@@ -280,6 +282,7 @@ class SimpleLlmReviewService:
 
         review_file = partial(
             self._review_file_standard,
+            visibility=visibility,
             memory_service=memory_service,
             review_graph=review_graph,
             checkpoint_session=checkpoint_session,
@@ -341,12 +344,13 @@ class SimpleLlmReviewService:
         memory_service: MemoryService | None = None,
         review_graph: Any | None = None,
         checkpoint_session: ReviewCheckpointSession | None = None,
+        visibility: SourceVisibility | None = None,
         cache_only: bool = False,
         load_checkpoint: bool = True,
         emit=None,
     ) -> dict[str, Any] | None:
-        source_path = resolve_path_within_root(
-            self._config.codebase_path, file_path, preserve_aliases=True
+        source_path = (visibility or self._repository.source_visibility()).require(
+            file_path
         )
         file_path = str(source_path)
         source_view = self._repository.source_view_for_path(
@@ -464,7 +468,7 @@ class SimpleLlmReviewService:
         file_reviews = {}
         overall_summaries = {}
         failures_by_index = {}
-        metisignore_spec = self._repository.load_metisignore()
+        visibility = self._repository.source_visibility()
         graph = review_graph or self._review_graph_factory(None, model)
 
         def review_entry(entry):
@@ -475,15 +479,11 @@ class SimpleLlmReviewService:
             language_prompts = plugin.get_prompts()
             source_map = None
             try:
-                source_path = resolve_path_within_root(
-                    self._config.codebase_path,
-                    Path(self._config.codebase_path).absolute() / patch_path,
-                    preserve_aliases=True,
-                )
+                source_path = visibility.resolve(visibility.root / patch_path)
+                if source_path is None:
+                    return
                 abs_path = str(source_path)
                 relative_path = self._repository.normalize_match_path(abs_path)
-                if self._repository.is_metisignored(abs_path, spec=metisignore_spec):
-                    return
                 view = self._repository.source_view_for_path(
                     abs_path, require_language_match=False
                 )
@@ -605,7 +605,7 @@ class SimpleLlmReviewService:
                         summary_prompt = language_prompts["snippet_security_summary"]
                         summary_prompt = apply_custom_guidance(
                             summary_prompt,
-                            self._config.custom_prompt_text,
+                            self._repository.custom_prompt_text,
                             self._config.custom_guidance_precedence,
                         )
                         changes_summary = summarize_changes(
@@ -645,7 +645,7 @@ class SimpleLlmReviewService:
                 if on_summary is not None:
                     on_summary(changes_summary)
 
-        entries = tuple(patch_entries(patch_file))
+        entries = tuple(patch_entries(patch_file, visibility))
         try:
             if jobs is None:
                 for entry in entries:

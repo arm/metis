@@ -24,12 +24,14 @@ from typing import TYPE_CHECKING
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import TypeAdapter
 
 from metis.engine.source import SourceMap
 from metis.engine.source.profile import ProfileFiles
-from metis.generated_artifacts import generated_artifact_paths
 from metis.json_io import parse_json_object
-from metis.utils import resolve_path_within_root, source_lines
+from metis.source_visibility import SourceVisibility
+from metis.source_visibility import file_identity
+from metis.utils import source_lines
 
 if TYPE_CHECKING:
     from metis.engine.repository import EngineRepository
@@ -77,6 +79,7 @@ class NavigationCapability:
         self.max_chars = max_chars
         self._repository = repository
         self._search_profile: _SearchProfile | None = None
+        self._search_patterns: tuple[str, ...] = ()
         # Serialize subprocess tools; add a measured FD-aware pool if tool
         # latency becomes material.
         self._subprocess_lock = Lock()
@@ -98,14 +101,19 @@ class NavigationCapability:
         )
 
     def _search_manifest(
-        self, basename: str | None = None, *, target: Path | None = None
+        self,
+        basename: str | None = None,
+        *,
+        target: Path | None = None,
+        visibility: SourceVisibility | None = None,
     ) -> str | None:
-        """Only None permits native search. An empty manifest has no visible files."""
+        """An empty manifest has no visible files. None means no profile."""
         artifact = (
             self._repository.profiled_source if self._repository is not None else None
         )
         if artifact is None:
             return None
+        visibility = visibility or self._visibility()
         tree = artifact.files
         names: Iterable[str] = tree
         prefix = ""
@@ -120,6 +128,7 @@ class NavigationCapability:
             for name in names
             if name.startswith(prefix)
             and (basename is None or name.rpartition("/")[2] == basename)
+            and not visibility.ignored(name)
         }
         if not files:
             return ""
@@ -163,52 +172,21 @@ class NavigationCapability:
             return False
         return True
 
-    def _resolve_path(
-        self, raw_path: str, artifacts: frozenset[Path] | None = None
-    ) -> Path:
-        path = resolve_path_within_root(
-            self.codebase_path, raw_path, preserve_aliases=True
-        ).resolve()
-        state_path = (self.codebase_path / ".metis").resolve()
-        state_identity = self._file_identity(state_path)
-        if (
-            path.is_relative_to(state_path)
-            or any(
-                part.casefold() == ".metis"
-                for part in path.relative_to(self.codebase_path).parts
+    def _visibility(self) -> SourceVisibility:
+        if self._repository is not None:
+            return self._repository.source_visibility(
+                timeout_seconds=self.timeout_seconds
             )
-            or (
-                state_identity is not None
-                and any(
-                    self._file_identity(parent) == state_identity
-                    for parent in (path, *path.parents)
-                )
-            )
-        ):
-            raise ValueError("Metis state is not source evidence")
-        artifacts = (
-            artifacts
-            if artifacts is not None
-            else generated_artifact_paths(
-                self.codebase_path, timeout_seconds=self.timeout_seconds
-            )
+        return SourceVisibility(
+            self.codebase_path,
+            self._search_patterns,
+            timeout_seconds=self.timeout_seconds,
         )
-        artifact_identities = {
-            identity
-            for artifact in artifacts
-            if (identity := self._file_identity(artifact)) is not None
-        }
-        if path in artifacts or self._file_identity(path) in artifact_identities:
-            raise ValueError("Generated Metis artifacts are not source evidence")
-        return path
 
-    @staticmethod
-    def _file_identity(path: Path) -> tuple[int, int] | None:
-        try:
-            metadata = path.stat()
-        except OSError:
-            return None
-        return metadata.st_dev, metadata.st_ino
+    def _resolve_path(
+        self, raw_path: str, visibility: SourceVisibility | None = None
+    ) -> Path:
+        return (visibility or self._visibility()).require(raw_path).resolve()
 
     def _run(
         self,
@@ -280,36 +258,20 @@ class NavigationCapability:
         def handle_discovery_error(error: OSError) -> None:
             raise error
 
-        def in_profile(path: Path) -> bool:
+        visibility = self._visibility()
+
+        def selected(path: Path) -> bool:
+            relative = path.relative_to(self.codebase_path).as_posix()
             return (
-                profile is None
-                or path.relative_to(self.codebase_path).as_posix() in profile.files
+                relative in profile.files
+                if profile is not None
+                else not visibility.ignored(relative)
             )
 
-        artifacts = generated_artifact_paths(
-            self.codebase_path, timeout_seconds=self.timeout_seconds
-        )
-        state_path = (self.codebase_path / ".metis").resolve()
-        state_identity = self._file_identity(state_path)
-        excluded_identities = {
-            identity
-            for excluded in (*artifacts, state_path)
-            if (identity := self._file_identity(excluded)) is not None
-        }
-        if (
-            base.is_relative_to(state_path)
-            or self._file_identity(base) in excluded_identities
-            or (
-                state_identity is not None
-                and any(
-                    self._file_identity(parent) == state_identity
-                    for parent in base.parents
-                )
-            )
-        ):
+        if visibility.resolve(base) is None:
             return
         if base.is_file():
-            if in_profile(base):
+            if selected(base):
                 yield base
             return
         scan_root = profile.tree if profile is not None else self.codebase_path
@@ -328,31 +290,37 @@ class NavigationCapability:
                 for name in directories
                 if name.casefold() != ".metis"
                 and not (root_path / name).is_symlink()
-                and self._file_identity(root_path / name) not in excluded_identities
+                and (
+                    visibility.state_id is None
+                    or file_identity(root_path / name) != visibility.state_id
+                )
             ]
             directories.sort(key=lambda name: (name.lower(), name))
             for name in sorted(files, key=lambda name: (name.lower(), name)):
                 candidate = root_path / name
                 if (
                     name.casefold() != ".metis"
-                    and in_profile(candidate)
-                    and self._file_identity(candidate) not in excluded_identities
+                    and selected(candidate)
                     and not candidate.is_symlink()
                     and candidate.is_file()
+                    and (
+                        not visibility.artifact_ids
+                        or file_identity(candidate) not in visibility.artifact_ids
+                    )
                 ):
                     yield candidate
 
     def grep(self, pattern: str, path: str) -> str:
         deadline = monotonic() + self.timeout_seconds
-        artifacts = generated_artifact_paths(
-            self.codebase_path, timeout_seconds=max(0, deadline - monotonic())
-        )
-        target = self._resolve_path(path, artifacts)
-        manifest = self._search_manifest(target=target)
+        visibility = self._visibility()
+        artifacts = visibility.artifacts
+        target = self._resolve_path(path, visibility)
+        manifest = self._search_manifest(target=target, visibility=visibility)
         relocated_state = (self.codebase_path / ".metis").is_symlink()
         needs_pruning = relocated_state or bool(artifacts)
         if (
             manifest is None
+            and not visibility.patterns
             and self._has_grep
             and (not needs_pruning or self._has_find)
         ):
@@ -394,7 +362,12 @@ class NavigationCapability:
 
         self._compile_pattern(pattern)
         return self._run_python_search(
-            "grep", pattern, target, deadline, manifest=manifest
+            "grep",
+            pattern,
+            target,
+            deadline,
+            manifest=manifest,
+            patterns=visibility.patterns,
         )
 
     def _find_files(self, relative_path: str, artifacts: frozenset[Path]) -> list[str]:
@@ -403,7 +376,7 @@ class NavigationCapability:
         for excluded in sorted({state_path, *artifacts}):
             if (
                 not excluded.is_relative_to(self.codebase_path)
-                or self._file_identity(excluded) is None
+                or file_identity(excluded) is None
             ):
                 continue
             argv.extend(["-o", "-samefile", str(excluded)])
@@ -416,10 +389,17 @@ class NavigationCapability:
         target: Path,
         deadline: float,
         *,
-        manifest: str | None = None,
+        manifest: str | None,
+        patterns: tuple[str, ...],
     ) -> str:
         if manifest == "":
             return ""
+        flags = []
+        if manifest is not None:
+            flags = ["--profile-tree"]
+        elif patterns:
+            flags = ["--ignore-patterns"]
+            manifest = json.dumps(patterns)
         return self._run(
             [
                 sys.executable,
@@ -430,7 +410,7 @@ class NavigationCapability:
                 operation,
                 value,
                 str(target),
-                *(["--profile-tree"] if manifest is not None else []),
+                *flags,
             ],
             deadline=deadline,
             nul_records=operation == "find",
@@ -466,14 +446,12 @@ class NavigationCapability:
         deadline = monotonic() + self.timeout_seconds
         if not name or "/" in name or "\\" in name:
             return []
-        manifest = self._search_manifest(name)
-        if manifest is None and self._has_find:
-            artifacts = generated_artifact_paths(
-                self.codebase_path, timeout_seconds=max(0, deadline - monotonic())
-            )
+        visibility = self._visibility()
+        manifest = self._search_manifest(name, visibility=visibility)
+        if manifest is None and not visibility.patterns and self._has_find:
             output = self._run(
                 [
-                    *self._find_files(".", artifacts),
+                    *self._find_files(".", visibility.artifacts),
                     "-name",
                     re.sub(r"([\\*?\[])", r"\\\1", name),
                     "-print0",
@@ -483,7 +461,12 @@ class NavigationCapability:
             )
         else:
             output = self._run_python_search(
-                "find", name, self.codebase_path, deadline, manifest=manifest
+                "find",
+                name,
+                self.codebase_path,
+                deadline,
+                manifest=manifest,
+                patterns=visibility.patterns,
             )
         found: list[str] = []
         for item in (output or "").split("\0"):
@@ -536,7 +519,11 @@ if __name__ == "__main__":
         timeout_seconds=int(sys.argv[2]),
         max_chars=int(sys.argv[3]),
     )
-    if sys.argv[7:]:
+    if sys.argv[7:] == ["--ignore-patterns"]:
+        navigation._search_patterns = TypeAdapter(tuple[str, ...]).validate_json(
+            sys.stdin.buffer.read()
+        )
+    elif sys.argv[7:]:
         if sys.argv[7:] != ["--profile-tree"]:
             raise ValueError("Unexpected navigation worker profile arguments")
         profile = _SearchProfile.model_validate(

@@ -29,6 +29,24 @@ def _execution(configuration):
     return SimpleNamespace(stages=dict(configuration.stages.configured()))
 
 
+def test_usage_output_error_preserves_graph_cancellation(monkeypatch, tmp_path):
+    engine = Mock()
+    engine.save_usage_summary.side_effect = ValueError("Path escapes codebase")
+    monkeypatch.setattr(session, "load_runtime_config", lambda **kwargs: {})
+    monkeypatch.setattr(session, "build_engine", lambda *_args: (engine, None))
+    monkeypatch.setattr(
+        session, "_run_graph", Mock(side_effect=CancelledError("cancelled"))
+    )
+    monkeypatch.setattr(session, "workflow_debug_context", lambda _args: nullcontext())
+    args = SimpleNamespace(
+        codebase_path=tmp_path, config=None, backend="chroma", interactive=False
+    )
+    with pytest.raises(CancelledError, match="cancelled") as caught:
+        session._run_session(args)
+    engine.close.assert_called_once()
+    assert "Saving usage also failed" in caught.value.__notes__[0]
+
+
 @pytest.mark.parametrize(
     ("command", "arguments", "target", "display_name"),
     [
@@ -259,7 +277,7 @@ def test_main_rejects_a_missing_codebase_before_creating_outputs(
 
     assert "Directory not found: missing" in capsys.readouterr().out
     assert not (tmp_path / "metis.log").exists()
-    assert not (tmp_path / "results").exists()
+    assert not (tmp_path / ".metis/results").exists()
 
 
 def test_graph_outputs_are_projected_for_each_export_format(monkeypatch):
@@ -700,7 +718,7 @@ def test_invalid_interactive_arguments_do_not_invoke_or_create_outputs(
     assert result is not session.EXIT_REQUESTED
     invoke.assert_not_called()
     engine.usage_command.assert_not_called()
-    assert not (tmp_path / "results").exists()
+    assert not (tmp_path / ".metis/results").exists()
 
 
 @pytest.mark.parametrize(
@@ -723,7 +741,7 @@ def test_interactive_output_option_requires_a_value(monkeypatch, tmp_path, argum
             SimpleNamespace(quiet=True, output_file=None),
         )
     invoke.assert_not_called()
-    assert not (tmp_path / "results").exists()
+    assert not (tmp_path / ".metis/results").exists()
 
 
 @pytest.mark.parametrize(

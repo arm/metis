@@ -1,18 +1,18 @@
 # SPDX-FileCopyrightText: Copyright 2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 
-import os
-from codecs import escape_decode
 from pathlib import Path
 
 import unidiff
 
+from metis.engine.diff_utils import patch_paths
 from metis.engine.repository import EngineRepository
+from metis.source_visibility import SourceVisibility
 
 from .models import ReviewCommand
 
 
-def patch_entries(patch_file: str):
+def patch_entries(patch_file: str, visibility: SourceVisibility):
     """Use the same changed-file inventory for initialization and patch review."""
     patch_text = Path(patch_file).read_text(encoding="utf-8")
     diff = unidiff.PatchSet.from_string(patch_text)
@@ -25,10 +25,10 @@ def patch_entries(patch_file: str):
             or not (entry.added or entry.removed)
         ):
             continue
-        path = entry.path
-        if path.startswith('"') and path.endswith('"'):
-            path = os.fsdecode(escape_decode(os.fsencode(path[1:-1]))[0])
-        yield index, entry, path
+        before, after = patch_paths(entry)
+        if before != after and visibility.resolve(visibility.root / before) is None:
+            continue
+        yield index, entry, after
 
 
 def select_review_targets(

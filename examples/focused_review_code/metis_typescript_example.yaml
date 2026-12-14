@@ -16,7 +16,8 @@ metis_engine:
       max_chars: 16000
 
 
-  # Only review code inside the "backend" folder
+  # Put global exclusions such as .env and node_modules/ in .metisignore.
+  # Review paths narrow code and directory targets while retaining context.
   review_code_include_paths:
     - 'backend/'
 

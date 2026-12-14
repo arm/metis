@@ -71,14 +71,13 @@ def _reviewer(tmp_path: Path) -> IncrementalGraphReviewer:
         "security_review_file": "Review the file. [[REVIEW_SCHEMA_FIELDS]]",
         "security_review_checks": "Check memory safety.",
     }
-    repository = Mock()
+    repository = Mock(custom_prompt_text=None)
     repository.get_plugin_for_path.return_value = plugin
     repository.analysis_source_for_path.return_value = None
     repository.source_view_for_path.return_value = None
     config = SimpleNamespace(
         codebase_path=str(tmp_path),
         plugin_config={"general_prompts": {"security_review_report": "Report."}},
-        custom_prompt_text=None,
         custom_guidance_precedence="",
         max_token_length=100_000,
         llama_query_model="test-model",

@@ -161,6 +161,8 @@ class ReachabilityReviewService:
             except (OSError, ValueError):
                 outside_codebase.append(path)
             else:
+                if command.mode == "file":
+                    self._repository.source_visibility().require(path)
                 resolved_path = str(resolved)
                 normalized = self._repository.normalize_match_path(resolved_path)
                 if (

@@ -199,7 +199,10 @@ def _execute_review(
             filename = filename or paths[0]
             paths = None
         args.output_file = graph_output_files(
-            paths, {"review": {"formats": formats, "filename": filename}}, planned=True
+            paths,
+            {"review": {"formats": formats, "filename": filename}},
+            planned=True,
+            codebase_path=getattr(engine, "codebase_path", None),
         )["review"]
         args._metis_generated_output = False
         kwargs["output_path"] = streaming_output_files(
@@ -365,6 +368,7 @@ def run_triage(engine, findings_path, args):
                 args.output_file or ([findings_path] if filename is None else None),
                 {"triage": {"formats": formats, "filename": filename}},
                 planned=True,
+                codebase_path=getattr(engine, "codebase_path", None),
             )["triage"]
             compatible = {"json"} if suffix == ".json" else {"json", "sarif"}
             destination = next(

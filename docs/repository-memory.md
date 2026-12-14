@@ -162,7 +162,8 @@ configuration's `metis_engine.threat_model.source_patterns` are collected and
 stored as authoritative project data. The packaged configuration includes
 generic patterns that match names such as `SECURITY.md` and `THREAT_MODEL.md`;
 those names are configuration defaults, not an additional implicit discovery
-path. Only matching files not excluded by `.metisignore` are collected.
+path. Collection follows the [source visibility rules](config/review_code_paths.md)
+and skips ignored files, Metis state and unchanged registered reports.
 
 Select authoritative files or globs explicitly for a deterministic source set.
 

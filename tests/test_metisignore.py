@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock
 import errno
 import os
+import subprocess
 import threading
 
 import pathspec
@@ -73,6 +74,227 @@ def test_direct_code_file_selection_respects_metisignore(
 
     assert engine.repository.is_code_file_selected("keep.py") is True
     assert engine.repository.is_code_file_selected("drop.py") is False
+
+
+def test_review_visibility_is_shared_and_refreshed_between_commands(
+    tmp_path, dummy_backend, dummy_llm, capability_settings
+):
+    private = tmp_path / "private"
+    private.mkdir()
+    hidden = private / "secret.py"
+    hidden.write_text("secret = 1")
+    (tmp_path / "alias.py").symlink_to(hidden)
+    (tmp_path / "src").symlink_to(private, target_is_directory=True)
+    report = tmp_path / "report.py"
+    with generated_artifact_publication(tmp_path, report):
+        report.write_text("generated = 1")
+    state = tmp_path / ".metis" / "state.py"
+    state.write_text("internal = 1")
+    (tmp_path / "state.py").symlink_to(state)
+    (tmp_path / "public.py").write_text("public = 1")
+    engine = _build_engine(
+        tmp_path,
+        dummy_backend,
+        dummy_llm,
+        capability_settings,
+        review_code_include_paths=["*.py"],
+    )
+    graph = engine._get_review_graph(navigation=engine.capabilities["navigation"])
+    graph.review = Mock(return_value={"reviews": []})
+    try:
+        engine.execute_review("file", target="private/secret.py")
+        graph.review.assert_called_once()
+        graph.review.reset_mock()
+        (tmp_path / ".metisignore").write_text("private/\n")
+        for name in (
+            "private/secret.py",
+            "alias.py",
+            ".metis/state.py",
+            "state.py",
+            "report.py",
+        ):
+            with pytest.raises(
+                ExecutionGraphError, match="metisignore|Metis state|Generated Metis"
+            ):
+                engine.execute_review("file", target=name)
+        if (tmp_path / "PRIVATE").exists():
+            with pytest.raises(ExecutionGraphError, match="spelling"):
+                engine.execute_review("file", target="PRIVATE/secret.py")
+        engine.execute_review("dir", target="src")
+        graph.review.assert_not_called()
+        engine.execute_review("code")
+        graph.review.assert_called_once()
+        assert graph.review.call_args.args[0]["relative_file"] == "public.py"
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("mnemonic", [False, True])
+@pytest.mark.parametrize("added", [False, True])
+def test_git_patch_prefixes_respect_ignore_and_read_correct_source(
+    engine, tmp_path, reverse, mnemonic, added
+):
+    root = Path(engine.codebase_path)
+    (root / ".metisignore").write_text("/private/\n")
+    (root / "old.py").write_text("old = 0\n")
+    changes = []
+    for name in ("private/secret.py", "a/café.py"):
+        path = root / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("value = 1\n")
+        pair = ["/dev/null" if added else "old.py", name]
+        if reverse:
+            pair.reverse()
+        result = subprocess.run(
+            [
+                "git",
+                "-c",
+                "core.quotePath=true",
+                "-c",
+                "diff.noprefix=false",
+                "-c",
+                f"diff.mnemonicPrefix={str(mnemonic).lower()}",
+                "diff",
+                "--no-index",
+                *(["-R"] if reverse else []),
+                "--",
+                *pair,
+            ],
+            cwd=root,
+            capture_output=True,
+            timeout=10,
+        )
+        assert result.returncode == 1, result.stderr
+        changes.append(result.stdout)
+    patch = tmp_path / "changes.diff"
+    patch.write_bytes(b"".join(changes))
+    graph = engine._get_review_graph(navigation=engine.capabilities["navigation"])
+    graph.review = Mock(return_value={"reviews": []})
+    engine.execute_review("patch", target=str(patch))
+    graph.review.assert_called_once()
+    request = graph.review.call_args.args[0]
+    assert request["relative_file"] == "a/café.py"
+    assert request["original_file"] == "value = 1\n"
+
+
+def test_patch_ignore_matches_aliases_and_unprefixed_names(engine, tmp_path):
+    root = Path(engine.codebase_path)
+    (root / "c").mkdir()
+    private = root / "c/auth.py"
+    private.write_text("hidden")
+    (root / "auth.py").write_text("unrelated")
+    (root / "alias.py").symlink_to(private)
+    (root / ".metisignore").write_text("c/\nb/\n")
+    patch = tmp_path / "change.patch"
+    patch.write_text(
+        "--- c/auth.py\n+++ c/auth.py\n@@ -1 +1 @@\n-old\n+hidden\n"
+        "--- before/auth.py\n+++ c/auth.py\n@@ -1 +1 @@\n-old\n+hidden\n"
+        "--- a/alias.py\n+++ b/alias.py\n@@ -1 +1 @@\n-old\n+hidden\n"
+        "--- a/c/auth.py\n+++ b/public.py\n@@ -1 +1 @@\n-hidden\n+public\n"
+        "diff --git b/new.py b/new.py\nnew file mode 100644\n"
+        "--- /dev/null\n+++ b/new.py\n@@ -0,0 +1 @@\n+hidden\n"
+        "diff --git b/hidden.py a/public.py\nrename from b/hidden.py\nrename to a/public.py\n"
+        "--- b/hidden.py\n+++ a/public.py\n@@ -1 +1 @@\n-hidden\n+public\n"
+    )
+    graph = engine._get_review_graph(navigation=engine.capabilities["navigation"])
+    graph.review = Mock()
+    assert (
+        engine.execute_review("patch", target=str(patch))["findings"]["reviews"] == []
+    )
+    graph.review.assert_not_called()
+
+
+def test_mnemonic_patch_checks_both_names_before_review(engine, tmp_path):
+    root = Path(engine.codebase_path)
+    (root / ".metisignore").write_text("/private/\n")
+    patch = tmp_path / "changes.diff"
+    patch.write_text(
+        "diff --git c/private/new.py i/private/new.py\nnew file mode 100644\n"
+        "--- /dev/null\n+++ i/private/new.py\n@@ -0,0 +1 @@\n+hidden\n"
+        "--- w/private/old.py\n+++ i/public.py\n@@ -1 +1 @@\n-hidden\n+public\n"
+        "--- o/private/file.py\n+++ w/private/file.py\n@@ -1 +1 @@\n-old\n+hidden\n"
+    )
+    graph = engine._get_review_graph(navigation=engine.capabilities["navigation"])
+    graph.review = Mock()
+    engine.execute_review("patch", target=str(patch))
+    graph.review.assert_not_called()
+
+
+def test_standalone_visibility_refreshes_ignore_rules(engine):
+    root = Path(engine.codebase_path)
+    source = root / "original.py"
+    source.write_text("sample")
+    navigation = engine.capabilities["navigation"]
+    assert navigation.cat(source.name) == "1: sample"
+    (root / ".metisignore").write_text("original.py\n")
+    with pytest.raises(ValueError, match="metisignore"):
+        navigation.cat(source.name)
+    assert source.name not in {
+        Path(path).name for path in engine.repository.get_code_files()
+    }
+
+
+def test_discovery_refreshes_reports_and_new_source_between_stages(
+    tmp_path, dummy_backend, dummy_llm, capability_settings
+):
+    (tmp_path / ".metisignore").write_text("ignored.py\n")
+    engine = _build_engine(
+        tmp_path,
+        dummy_backend,
+        dummy_llm,
+        capability_settings,
+        load_repository_prompt=True,
+        review_code_include_paths=["*.py", "*.json"],
+    )
+    graph = engine._get_review_graph(navigation=engine.capabilities["navigation"])
+    graph.review = Mock(return_value={"reviews": []})
+
+    def publish(result):
+        if "initialize" in result.outputs and "review" not in result.outputs:
+            (tmp_path / "late.py").write_text("source = 1")
+            target = tmp_path / "report.json"
+            with generated_artifact_publication(tmp_path, target):
+                target.write_text('{"reviews":[]}')
+            private = tmp_path / ".metis/results/default.json"
+            private.parent.mkdir(exist_ok=True)
+            private.write_text('{"reviews":[]}')
+
+    try:
+        engine.execute_graph(callbacks={"stage_completed_callback": publish})
+        graph.review.assert_called_once()
+        assert graph.review.call_args.args[0]["relative_file"] == "late.py"
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {"review_code_include_paths": ["src/"]},
+        {"review_code_exclude_paths": ["vendor/"]},
+    ],
+)
+def test_unselected_external_link_does_not_abort_review(
+    tmp_path, dummy_backend, dummy_llm, capability_settings, filters
+):
+    root = tmp_path / "checkout"
+    (root / "src").mkdir(parents=True)
+    (root / "vendor").mkdir()
+    source = root / "src/keep.py"
+    source.touch()
+    external = tmp_path / "outside.py"
+    external.touch()
+    (root / "vendor/link.py").symlink_to(external)
+    engine = _build_engine(
+        root, dummy_backend, dummy_llm, capability_settings, **filters
+    )
+    try:
+        assert engine.repository.get_code_files() == [str(source)]
+        with pytest.raises(ValueError, match="escapes"):
+            engine.repository.get_code_files(apply_review_filters=False)
+    finally:
+        engine.close()
 
 
 def test_default_language_discovery_preserves_review_boundaries(

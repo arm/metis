@@ -18,6 +18,7 @@ from llama_index.core.vector_stores import SimpleVectorStore
 
 from metis.engine import MetisEngine
 from metis.engine.nodes.simple_llm_review.service import SimpleLlmReviewService
+from metis.generated_artifacts import generated_artifact_paths
 from metis.usage.collector import UsageCollector
 from metis.usage.context import current_operation, current_scope, usage_scope
 from metis.usage.llamaindex import UsageLlamaIndexHandler
@@ -54,6 +55,35 @@ def test_usage_collector_aggregates_by_scope_model_and_operation():
     assert scoped["output_tokens"] == 35
 
 
+def test_usage_defaults_to_private_codebase_results(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    runtime = UsageRuntime("repo")
+    monkeypatch.chdir(root)
+
+    path = Path(runtime.save_run_summary())
+
+    assert path.parent == root / ".metis/results"
+    assert path.is_file()
+    assert not (root / ".metis/generated_artifacts.sqlite3").exists()
+    assert not (tmp_path / "results").exists()
+
+
+def test_usage_rejects_escaping_default_but_allows_explicit_path(tmp_path):
+    root = tmp_path / "repo"
+    (root / ".metis").mkdir(parents=True)
+    (root / ".metis/results").symlink_to(tmp_path, target_is_directory=True)
+    runtime = UsageRuntime(root)
+
+    with pytest.raises(ValueError):
+        runtime.save_run_summary()
+    assert not list(tmp_path.glob("metis_usage_*.json"))
+    explicit = tmp_path / "usage.json"
+    assert runtime.save_run_summary(str(explicit)) == str(explicit)
+    assert explicit.is_file()
+
+
 def test_usage_runtime_command_summary_and_persistence(tmp_path, monkeypatch):
     runtime = UsageRuntime(tmp_path)
 
@@ -74,6 +104,8 @@ def test_usage_runtime_command_summary_and_persistence(tmp_path, monkeypatch):
     assert record["cumulative"]["total_tokens"] == 80
 
     output_path = Path(runtime.save_run_summary(str(tmp_path / "summary.json")))
+    assert output_path == tmp_path / "summary.json"
+    assert generated_artifact_paths(tmp_path) == {output_path.resolve()}
     payload = json.loads(output_path.read_text(encoding="utf-8"))
 
     assert payload["totals"]["total_tokens"] == 80
@@ -88,7 +120,7 @@ def test_usage_runtime_command_summary_and_persistence(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="replace failed"):
         runtime.save_run_summary(str(output_path))
     assert json.loads(output_path.read_text(encoding="utf-8")) == payload
-    assert list(tmp_path.iterdir()) == [output_path]
+    assert set(tmp_path.iterdir()) == {output_path, tmp_path / ".metis"}
 
 
 def test_review_code_propagates_usage_context_into_worker_threads(capability_settings):

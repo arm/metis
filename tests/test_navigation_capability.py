@@ -6,6 +6,7 @@ from contextlib import closing
 from dataclasses import replace
 from hashlib import sha256
 import json
+from pathlib import Path
 import pytest
 import shutil
 import sqlite3
@@ -18,6 +19,8 @@ from time import monotonic
 
 from metis.engine.capabilities.navigation import NavigationCapability
 from metis.engine.capabilities.catalog import get_capability_manifest
+from metis.engine.source import ProfiledSourceArtifact
+from metis.engine.source import ProfiledSourceReference
 from metis.engine.tools.navigation import navigation_model_tools
 from metis.cli.utils import save_output
 
@@ -626,6 +629,52 @@ def test_recursive_navigation_stays_inside_codebase(tmp_path, native_grep):
         runner.cat("leaked.c")
     with pytest.raises(ValueError, match="Path escapes codebase"):
         runner.grep("secret", "leaked.c")
+
+
+@pytest.mark.parametrize("profiled", [False, True])
+def test_navigation_applies_metisignore_before_search_and_clipping(engine, profiled):
+    root = Path(engine.codebase_path)
+    files = {
+        "private/source.c": b"needle hidden\n" * 100,
+        "released/source.c": b"needle visible\n",
+    }
+    for name, content in files.items():
+        (root / name).parent.mkdir()
+        (root / name).write_bytes(content)
+    (root / "alias.c").symlink_to("private/source.c")
+    (root / ".metisignore").write_text("*\n!released/\n!released/source.c\n!alias.c\n")
+    if profiled:
+        engine.repository.install_profiled_source(
+            ProfiledSourceArtifact(
+                reference=ProfiledSourceReference(
+                    fingerprint="ignore",
+                    compile_commands_path="compile_commands.json",
+                    compile_commands_sha256="0" * 64,
+                    translation_units=2,
+                    source_views=2,
+                    profiled_files=2,
+                    ambiguous_files=0,
+                    active_line_count=101,
+                ),
+                languages=frozenset({"c"}),
+                raw_sources=files,
+                canonical_sources=files,
+            )
+        )
+
+    runner = engine.capabilities["navigation"]
+    runner._has_grep = runner._has_find = True
+    runner.max_chars = 40
+    assert runner.grep("needle", ".") == "released/source.c:1:needle visible"
+    assert runner.find_name("source.c", max_results=1) == ["released/source.c"]
+    assert runner.cat("released/source.c") == "1: needle visible"
+    for path in ("private/source.c", "alias.c"):
+        with pytest.raises(ValueError, match="metisignore"):
+            runner.cat(path)
+        with pytest.raises(ValueError, match="metisignore"):
+            runner.sed(path, 1, 1)
+        with pytest.raises(ValueError, match="metisignore"):
+            runner.grep("needle", path)
 
 
 @pytest.mark.parametrize("native", [False, True])
