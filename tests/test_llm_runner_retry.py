@@ -1282,6 +1282,56 @@ def test_openai_invalid_tool_call_cannot_hide_behind_clean_text(openai_transport
     assert observed == []
 
 
+@pytest.mark.parametrize("failure", ["timeout", "extra_tool", "history_overflow"])
+def test_openai_final_failure_reuses_evidence_without_repeating_tools(
+    openai_transport, review_request, failure, monkeypatch
+):
+    provider, responses, requests = openai_transport
+    monkeypatch.setattr(provider, "count_tokens", lambda text, **_: len(text))
+    reads = []
+    observer = Mock()
+
+    def read_source(path: str) -> str:
+        reads.append(path)
+        return "9: source evidence"
+
+    call = _openai_review_response({"path": "unit.c"}).json()
+    call["output"][0]["name"] = "cat"
+    if failure == "history_overflow":
+        call["output"][0]["id"] = "fc_" + "x" * 4000
+    responses.append(httpx.Response(200, json=call))
+    if failure == "timeout":
+        responses.append(httpx.ReadTimeout("final timed out"))
+    elif failure == "extra_tool":
+        responses.append(httpx.Response(200, json=call))
+    responses.append(_openai_review_response({"reviews": []}))
+    request = replace(
+        review_request,
+        model_tools=(
+            StructuredTool.from_function(
+                read_source, name="cat", description="Read source"
+            ),
+        ),
+        max_input_tokens=2000,
+        max_tool_rounds=1,
+        on_tool_result=observer,
+    )
+
+    result = JsonPromptRunner(
+        provider, retry_backoff_seconds=0
+    ).invoke_reusing_tool_reply(request)
+
+    assert result == []
+    assert reads == ["unit.c"]
+    observer.assert_called_once_with("cat", {"path": "unit.c"}, "9: source evidence")
+    assert len(requests) == (2 if failure == "history_overflow" else 3)
+    if failure != "history_overflow":
+        assert json.loads(requests[1].content)["tool_choice"] == "none"
+    fallback = json.loads(requests[-1].content)
+    assert fallback["tools"][0]["name"] == "ReviewResponseModel"
+    assert "9: source evidence" in fallback["input"][-1]["content"]
+
+
 @pytest.mark.parametrize(
     ("status", "headers", "delays"),
     [

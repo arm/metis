@@ -230,13 +230,9 @@ class SourceMap:
 
     @staticmethod
     def number_text(text: str, start_line: int) -> str:
-        lines = source_lines(text)
-        if not lines:
-            return ""
-        end = start_line + len(lines) - 1
-        width = len(str(end))
         return "\n".join(
-            f"{start_line + i:>{width}}: {ln}" for i, ln in enumerate(lines)
+            f"{number}: {line}"
+            for number, line in enumerate(source_lines(text), start_line)
         )
 
     def _anchor_content_hash(self, start_byte: int, end_byte: int) -> str:

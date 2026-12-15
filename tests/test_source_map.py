@@ -94,6 +94,23 @@ def test_number_text_static():
     )
 
 
+def test_number_text_keeps_blank_lines_and_exact_offsets_across_digit_boundary():
+    chunk = "    first();\r\n\r\n  \r\n\tlast();\r\n"
+    source = "// ü\r\n" * 7 + chunk
+    source_map = SourceMap.for_text("src/example.c", source)
+    numbered = SourceMap.number_text(chunk, 8)
+    assert numbered == "8:     first();\n9: \n10:   \n11: \tlast();"
+    anchor = source_map.resolve_issue(snippet=numbered, start_line=8, end_line=11)
+    assert (anchor.start_line, anchor.end_line, anchor.confidence) == (
+        8,
+        11,
+        CONFIDENCE_EXACT,
+    )
+    assert source_map.byte_slice(
+        anchor.start_byte, anchor.end_byte
+    ) == chunk.removesuffix("\r\n")
+
+
 def test_byte_line_round_trip(smap):
     for line in (1, 3, 7, 10, smap.line_count):
         b = smap.line_to_byte(line)

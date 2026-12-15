@@ -228,9 +228,11 @@ triage original.sarif --output-file release-triaged.sarif
 
 Built-in triage reuses the navigation session's final JSON verdict when it passes
 the verdict schema and source-citation checks. If the provider supplies a stop
-reason, it must indicate normal completion. Reusing a verdict saves one model
-request. If navigation finishes without a usable verdict, triage makes the
-structured call with the collected evidence.
+reason, it must indicate normal completion. At the tool-round limit,
+OpenAI-compatible models can [finish in the same conversation](capabilities/navigation.md#model-calls-and-input-limits)
+with further tool calls disabled. If navigation finishes without a usable
+verdict, triage makes a structured call with the collected evidence and
+checks the citations again.
 
 If you used the earlier opt-in patch, delete the `reuse_validated_verdict` key
 under `metis_engine.execution.node_configuration.triage.triage` before upgrading.
