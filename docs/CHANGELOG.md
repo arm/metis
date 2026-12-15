@@ -15,6 +15,29 @@
 * **reachability:** Reuse a graph-wide reverse-call index during finding annotation and bound backward source-path searches by visited functions.
 
 
+## [2.2.0](https://github.com/arm/metis/compare/metis-v2.1.0...metis-v2.2.0) (2026-12-15)
+
+
+### Features
+
+* **providers:** add query and document embedding templates ([#413](https://github.com/arm/metis/issues/413)) ([6500866](https://github.com/arm/metis/commit/650086673ed0f996a6e5bcc9a467d910890f718f))
+* **triage:** support loading sarif from file path ([#416](https://github.com/arm/metis/issues/416)) ([e2ceadc](https://github.com/arm/metis/commit/e2ceadc3a8af6e43668ed81fff86ea1d6229e501))
+
+
+### Bug Fixes
+
+* **compilation-profile:** enforce build scope ([#419](https://github.com/arm/metis/issues/419)) ([e57f147](https://github.com/arm/metis/commit/e57f1474dab630ab7560f6aff4e0689164e014b4))
+* **review:** enforce source visibility and keep generated reports in … ([#424](https://github.com/arm/metis/issues/424)) ([80b78c7](https://github.com/arm/metis/commit/80b78c785d3a199076b80d6f5fd1e2a6729e013b))
+
+
+### Performance Improvements
+
+* **review:** parallelize patch file reviews ([#422](https://github.com/arm/metis/issues/422)) ([d2fb440](https://github.com/arm/metis/commit/d2fb44032862691ea73e8804398e1d0c2e067994))
+* **review:** parallelize searches and reuse navigation prompts ([#427](https://github.com/arm/metis/issues/427)) ([a3e3f97](https://github.com/arm/metis/commit/a3e3f97d9cf89e4f7bc917ab9bfa0b303ddfa1d2))
+* **review:** reuse validated navigation replies ([#420](https://github.com/arm/metis/issues/420)) ([8bb0582](https://github.com/arm/metis/commit/8bb0582c94e7d803611d5725003b3e703eb20a3f))
+* **review:** skip unused SARIF patch summaries ([#421](https://github.com/arm/metis/issues/421)) ([871c15f](https://github.com/arm/metis/commit/871c15f980e6412c1105eb933162f7cd2a4ac510))
+* **triage:** refill bounded finding jobs ([#423](https://github.com/arm/metis/issues/423)) ([92a410e](https://github.com/arm/metis/commit/92a410ee918411c8f32d6bb84676882faedafa01))
+
 ## [2.1.0](https://github.com/arm/metis/compare/metis-v2.0.0...metis-v2.1.0) (2026-11-30)
 
 
