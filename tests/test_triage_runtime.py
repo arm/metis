@@ -26,6 +26,15 @@ def test_triage_plugin_lookup_uses_manifest_filename_patterns(engine):
     assert plugin.get_name() == "systemverilog"
 
 
+def test_triage_ignores_non_text_navigation_prompts(engine, monkeypatch):
+    plugin = Mock()
+    plugin.get_prompts.return_value = {"triage_navigation": ["bad prompt"]}
+    classifier = engine._triage_classifier
+    monkeypatch.setattr(classifier, "_get_plugin_for_path", lambda _: plugin)
+
+    assert classifier._language_guidance("source.c") == ""
+
+
 def test_triage_adds_available_codegraph_evidence(engine, monkeypatch):
     graph = CodeGraph()
     graph.add_node(

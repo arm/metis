@@ -17,6 +17,7 @@ from threading import RLock
 from typing import Any
 
 from metis.configuration import _deep_merge
+from metis.configuration import load_plugin_config
 from metis.configuration import load_yaml
 from metis.utils import normalized_string_tuple
 
@@ -195,6 +196,14 @@ class LanguagePluginHandle:
                 raise ValueError(
                     f"Language plugin {self.manifest.name!r} resource "
                     f"{self.manifest.config_resource!r}: {section} must be a mapping"
+                )
+        if self.manifest.name == "default":
+            prompts = loaded.setdefault("prompts", {})
+            if not prompts.get("security_review_checks"):
+                general = self._plugin_config.get("general_prompts", {})
+                prompts["security_review_checks"] = (
+                    general.get("security_review_report")
+                    or load_plugin_config()["general_prompts"]["security_review_report"]
                 )
         loaded["supported_extensions"] = [
             *self.manifest.extensions,

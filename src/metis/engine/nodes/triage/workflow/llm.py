@@ -16,7 +16,6 @@ def _build_user_prompt(state: TriageState) -> str:
     source_kind = "metis" if bool(state.get("finding_is_metis", False)) else "external"
     explanation = str(state.get("finding_explanation", "") or "").strip()
     language = str(state.get("triage_language", "") or "").strip()
-    guidance = str(state.get("triage_language_guidance", "") or "").strip()
     sections = [
         "TRIAGE INPUT\n",
         f"Finding Source Kind: {source_kind}\n",
@@ -28,13 +27,8 @@ def _build_user_prompt(state: TriageState) -> str:
         f"Snippet:\n{state.get('finding_snippet', '')}\n\n",
         f"Finding Explanation:\n{explanation}\n\n",
     ]
-    if language or guidance:
-        sections.append("Language Context:\n")
-        if language:
-            sections.append(f"- language: {language}\n")
-        if guidance:
-            sections.append(f"- navigation guidance: {guidance}\n")
-        sections.append("\n")
+    if language:
+        sections.append(f"Language Context:\n- language: {language}\n\n")
     threat_model_context = format_threat_model_context(
         state.get("threat_model_context", [])
     )

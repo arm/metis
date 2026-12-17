@@ -46,6 +46,8 @@ from metis.source_visibility import SourceVisibility
 logger = logging.getLogger("metis")
 
 if TYPE_CHECKING:
+    from unidiff import PatchedFile
+
     from metis.engine.capabilities.index import IndexCapability
     from metis.engine.capabilities.navigation import NavigationCapability
     from metis.memory import MemoryService
@@ -602,7 +604,11 @@ class SimpleLlmReviewService:
                         )
                     )
                     if issues.strip():
-                        summary_prompt = language_prompts["snippet_security_summary"]
+                        summary_prompt = language_prompts.get(
+                            "snippet_security_summary"
+                        ) or (
+                            "Summarize the security implications of the reported changes in one paragraph."
+                        )
                         summary_prompt = apply_custom_guidance(
                             summary_prompt,
                             self._repository.custom_prompt_text,
@@ -651,7 +657,7 @@ class SimpleLlmReviewService:
                 for entry in entries:
                     review_entry(entry)
             else:
-                groups = {}
+                groups: dict[str, list[tuple[int, PatchedFile, str]]] = {}
                 for entry in entries:
                     try:
                         path = str(
