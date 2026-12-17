@@ -1,8 +1,10 @@
 # SPDX-FileCopyrightText: Copyright 2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 
+from concurrent.futures import CancelledError
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import Mock
 
 from fsspec.implementations.local import LocalFileSystem
 from llama_index.core import SimpleDirectoryReader
@@ -32,6 +34,27 @@ def index_engine(
         yield engine
 
 
+def test_code_preparation_reuses_its_splitter_and_propagates_cancellation(
+    index_engine, tmp_path, monkeypatch
+):
+    for name in ("first.py", "second.py"):
+        (tmp_path / name).write_text("value = 1", encoding="utf-8")
+    docs = Mock(side_effect=AssertionError("Unexpected documentation splitter"))
+    monkeypatch.setattr("metis.engine.capabilities.indexing.SentenceSplitter", docs)
+    plugin = index_engine.repository.get_plugin_for_path("first.py")
+    splitter = Mock()
+    splitter.get_nodes_from_documents.side_effect = [[], CancelledError("cancelled")]
+    factory = Mock(return_value=splitter)
+    monkeypatch.setattr(plugin, "get_splitter", factory)
+
+    with pytest.raises(CancelledError, match="cancelled"):
+        index_engine.indexing.index_prepare_nodes()
+
+    factory.assert_called_once_with()
+    docs.assert_not_called()
+    assert index_engine._state.pending_nodes is None
+
+
 def test_index_reader_never_opens_ignored_files(index_engine, tmp_path, monkeypatch):
     (tmp_path / "keep.py").write_text("value = 1\n", encoding="utf-8")
     (tmp_path / "drop.py").write_text("value = 2\n", encoding="utf-8")
@@ -46,15 +69,13 @@ def test_index_reader_never_opens_ignored_files(index_engine, tmp_path, monkeypa
             raise PermissionError("Ignored files must not be opened")
         return real_open(self, path, *args, **kwargs)
 
-    def prepare(code_docs, doc_docs, *_args):
+    def prepare(code_docs, doc_docs):
         prepared.extend(Path(doc.id_).name for doc in [*code_docs, *doc_docs])
         yield None
         return [], []
 
     monkeypatch.setattr(LocalFileSystem, "open", checked_open)
-    monkeypatch.setattr(
-        "metis.engine.capabilities.indexing.prepare_nodes_iter", prepare
-    )
+    monkeypatch.setattr(index_engine.indexing, "_prepare_nodes_iter", prepare)
     index_engine.indexing.index_prepare_nodes()
 
     assert opened == ["keep.py"]

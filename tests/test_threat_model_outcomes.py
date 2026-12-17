@@ -17,7 +17,6 @@ from metis.engine.nodes.threat_model import registration
 from metis.engine.nodes.threat_model import service
 from metis.engine.model_tool_runner import ModelInputLimitError
 from metis.engine.repository import EngineRepository
-from metis.engine.runtime import EngineState
 from metis.engine.llm_runner import ModelProviderConfigurationError
 from test_execution_graph import _node_context
 from test_threat_context import _config
@@ -45,7 +44,7 @@ def test_history_parser_revalidates_structured_response():
 @pytest.fixture
 def threat_node(tmp_path, node_jobs):
     config = _config(tmp_path, with_model=True)
-    repository = EngineRepository(config, EngineState())
+    repository = EngineRepository(config)
     node = registration.create_node(config, repository)
     context = _node_context()
     context = replace(

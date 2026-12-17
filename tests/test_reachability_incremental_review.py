@@ -176,7 +176,7 @@ def test_review_runs_one_discovery_pass_with_deterministic_contracts(
     )
     packets, failures = reviewer._build_packets(
         graph,
-        (root.unique_name,),
+        (root,),
         options=ReachabilityReviewOptions(),
         memory_service=None,
     )
@@ -422,10 +422,9 @@ def test_compact_packet_uses_tables_numbered_source_and_target_tags(
 
     packets, failures = reviewer._build_packets(
         _graph(root, helper, stop),
-        (root.unique_name, helper.unique_name, stop.unique_name),
+        (root,),
         options=ReachabilityReviewOptions(),
         memory_service=None,
-        selected_node_ids={root.unique_name},
         contracts={
             helper.unique_name: FunctionContract(
                 helper.unique_name,
@@ -479,7 +478,7 @@ def test_oversized_source_line_only_fails_its_function(tmp_path: Path) -> None:
 
     packets, failures = reviewer._build_packets(
         _graph(small, oversized),
-        (small.unique_name, oversized.unique_name),
+        (small, oversized),
         options=ReachabilityReviewOptions(),
         memory_service=None,
     )
@@ -508,7 +507,7 @@ def test_source_chunk_runtime_error_propagates(
     with raises(RuntimeError, match="token counter failed"):
         reviewer._build_packets(
             _graph(root),
-            (root.unique_name,),
+            (root,),
             options=ReachabilityReviewOptions(),
             memory_service=None,
         )
@@ -557,12 +556,16 @@ def test_failed_discovery_packet_splits_and_reviews_children(
         runlog.RunLogConfig(path=tmp_path / "trace.ndjson")
     ) as session:
         outcome = reviewer.review(
-            _graph(_function("first", 1), _function("second", 2)),
+            _graph(
+                _function("second", 2), _function("first", 1), _function("context", 3)
+            ),
             jobs=node_jobs,
             options=ReachabilityReviewOptions(),
+            selected_node_ids={"graph.c::first", "graph.c::second"},
         )
 
     assert calls == 3
+    assert outcome.stats.planned_node_count == 2
     assert outcome.failed_node_ids == (
         () if children_succeed else ("graph.c::first", "graph.c::second")
     )

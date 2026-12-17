@@ -1,14 +1,13 @@
 # SPDX-FileCopyrightText: Copyright 2025 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 
-import os
+from contextlib import closing
 from unittest.mock import Mock
 from unittest.mock import patch
 
 import pytest
 from chromadb.errors import NotFoundError
 from llama_index.core.embeddings.mock_embed_model import MockEmbedding
-from llama_index.core.settings import Settings
 
 from metis.cli.utils import build_chroma_backend
 from metis.engine import MetisEngine
@@ -18,12 +17,6 @@ from metis.vector_store.chroma_store import ChromaStore
 
 @pytest.mark.chroma
 def test_chroma_backend_indexing(tmp_path, capability_settings):
-
-    Settings.embed_model = MockEmbedding(embed_dim=8)
-
-    chroma_dir = tmp_path / "chroma_test"
-    os.makedirs(chroma_dir, exist_ok=True)
-
     runtime = {
         "max_workers": 2,
         "max_token_length": 2048,
@@ -34,7 +27,7 @@ def test_chroma_backend_indexing(tmp_path, capability_settings):
 
     embed = MockEmbedding(embed_dim=8)
     backend = ChromaStore(
-        persist_dir=str(chroma_dir),
+        persist_dir=str(tmp_path / "chroma_test"),
         embed_model_code=embed,
         embed_model_docs=embed,
         query_config=runtime,
@@ -48,7 +41,10 @@ def test_chroma_backend_indexing(tmp_path, capability_settings):
         **runtime,
     )
 
-    engine.indexing.index_codebase()
+    with closing(engine):
+        engine.indexing.index_codebase()
+        assert backend.collection_code.count() == 1
+        assert backend.collection_docs.count() == 1
 
 
 def test_chroma_store_forces_rust_bindings(tmp_path):

@@ -21,12 +21,12 @@ from metis.engine.codegraph import CodeGraphDiagnostic
 from metis.engine.codegraph import CodeGraphReference
 from metis.engine.codegraph import FunctionNode
 from metis.engine.codegraph import GlobalConstruct
+from metis.engine.codegraph.provider import DIAGNOSTIC_ADAPTER
 from metis.utils import resolve_path_within_root
 
 _STORE_SCHEMA_VERSION = 2
 _FUNCTION_NODE = TypeAdapter(FunctionNode)
 _GLOBAL_CONSTRUCT = TypeAdapter(GlobalConstruct)
-_DIAGNOSTIC = TypeAdapter(CodeGraphDiagnostic)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +98,13 @@ class SQLiteCodeGraphStore:
             failed_files=failed_files,
             diagnostics=diagnostics,
         )
-        content_hash = _records_hash(records)
+        digest = hashlib.sha256()
+
+        def rows(revision: int) -> Iterator[tuple[int, int, str, str, bytes]]:
+            for position, (kind, identity, payload) in enumerate(records):
+                _update_hash(digest, kind, identity, payload)
+                yield revision, position, kind, identity, payload
+
         with self._lock:
             try:
                 with closing(_connect(self.location, root=self._root)) as connection:
@@ -107,29 +113,29 @@ class SQLiteCodeGraphStore:
                         """
                         INSERT INTO canonical_codegraph (
                             fingerprint, producer_version, content_hash
-                        ) VALUES (?, ?, ?)
+                        ) VALUES (?, ?, '')
                         """,
-                        (fingerprint, producer_version, content_hash),
+                        (fingerprint, producer_version),
                     )
-                    revision = int(cursor.lastrowid)
+                    revision = cursor.lastrowid
+                    if revision is None or cursor.rowcount != 1:
+                        raise sqlite3.IntegrityError(
+                            "CodeGraph revision was not inserted"
+                        )
                     connection.executemany(
                         """
                         INSERT INTO codegraph_records(
                             graph_revision, position, kind, identity, payload
                         ) VALUES (?, ?, ?, ?, ?)
                         """,
-                        (
-                            (revision, position, kind, identity, payload)
-                            for position, (kind, identity, payload) in enumerate(
-                                _graph_records(
-                                    graph,
-                                    processed_files=processed_files,
-                                    failed_files=failed_files,
-                                    diagnostics=diagnostics,
-                                )
-                            )
-                        ),
+                        rows(revision),
                     )
+                    updated = connection.execute(
+                        "UPDATE canonical_codegraph SET content_hash = ? WHERE revision = ?",
+                        (digest.hexdigest(), revision),
+                    )
+                    if updated.rowcount != 1:
+                        raise sqlite3.IntegrityError("CodeGraph hash was not saved")
                     reference = CodeGraphReference(
                         revision=revision,
                         fingerprint=fingerprint,
@@ -216,56 +222,30 @@ def _read_stored_graph(
     if metadata is None:
         return None
     try:
-        reference = _reference_from_connection(connection, metadata)
-        graph, processed_files = _graph_from_records(
+        return _graph_from_records(
             _stored_records(
                 connection,
                 revision=revision,
                 expected_hash=str(metadata[3]),
-            )
+            ),
+            metadata=metadata,
+            codebase_path=codebase_path,
         )
-        graph.validate_for_files(processed_files, codebase_path=codebase_path)
     except (TypeError, ValueError) as exc:
         database = connection.execute("PRAGMA database_list").fetchone()[2]
         raise RuntimeError(
             f"Stored CodeGraph at {database!r} is invalid: {exc}"
         ) from exc
-    return StoredCodeGraph(reference, graph)
-
-
-def _reference_from_connection(
-    connection: sqlite3.Connection,
-    metadata: tuple[object, ...],
-) -> CodeGraphReference:
-    revision = int(metadata[0])
-    failed_files: list[str] = []
-    diagnostics: list[CodeGraphDiagnostic] = []
-    for kind, identity, payload in connection.execute(
-        """
-        SELECT kind, identity, payload FROM codegraph_records
-        WHERE graph_revision = ? AND kind IN ('failed', 'diagnostic')
-        ORDER BY position
-        """,
-        (revision,),
-    ):
-        if kind == "failed":
-            failed_files.append(str(identity))
-        else:
-            diagnostics.append(
-                _DIAGNOSTIC.validate_json(payload, strict=True, extra="forbid")
-            )
-    return CodeGraphReference(
-        revision=revision,
-        fingerprint=str(metadata[1]),
-        producer_version=str(metadata[2]),
-        failed_files=tuple(failed_files),
-        diagnostics=tuple(diagnostics),
-    )
 
 
 def _graph_from_records(
     records: Iterable[tuple[str, str, bytes]],
-) -> tuple[CodeGraph, tuple[str, ...]]:
+    *,
+    metadata: tuple[int, str, str, str],
+    codebase_path: str,
+) -> StoredCodeGraph:
+    failed_files: list[str] = []
+    diagnostics: list[CodeGraphDiagnostic] = []
     graph = CodeGraph()
     processed_files: list[str] = []
     declarations: dict[str, list[str]] = {}
@@ -289,13 +269,27 @@ def _graph_from_records(
                 )
             graph.add_global(construct)
         elif kind == "declaration":
-            declarations.setdefault(str(identity), []).append(
-                bytes(payload).decode("utf-8")
-            )
+            declarations.setdefault(identity, []).append(payload.decode("utf-8"))
         elif kind == "processed":
-            processed_files.append(str(identity))
+            processed_files.append(identity)
+        elif kind == "failed":
+            failed_files.append(identity)
+        elif kind == "diagnostic":
+            diagnostics.append(
+                DIAGNOSTIC_ADAPTER.validate_json(payload, strict=True, extra="forbid")
+            )
+        else:
+            raise ValueError(f"Unknown CodeGraph record kind: {kind!r}")
     graph.add_public_declarations(declarations)
-    return graph, tuple(processed_files)
+    graph.validate_for_files(processed_files, codebase_path=codebase_path)
+    reference = CodeGraphReference(
+        revision=metadata[0],
+        fingerprint=str(metadata[1]),
+        producer_version=str(metadata[2]),
+        failed_files=tuple(failed_files),
+        diagnostics=tuple(diagnostics),
+    )
+    return StoredCodeGraph(reference, graph)
 
 
 def _graph_records(
@@ -317,14 +311,7 @@ def _graph_records(
     for path in failed_files:
         yield "failed", path, b""
     for diagnostic in diagnostics:
-        yield "diagnostic", "", _DIAGNOSTIC.dump_json(diagnostic)
-
-
-def _records_hash(records: Iterable[tuple[str, str, bytes]]) -> str:
-    digest = hashlib.sha256()
-    for kind, identity, payload in records:
-        _update_hash(digest, kind, identity, payload)
-    return digest.hexdigest()
+        yield "diagnostic", "", DIAGNOSTIC_ADAPTER.dump_json(diagnostic)
 
 
 def _stored_records(
@@ -341,9 +328,14 @@ def _stored_records(
         """,
         (revision,),
     ):
-        record = str(kind), str(identity), bytes(payload)
-        _update_hash(digest, *record)
-        yield record
+        if (
+            not isinstance(kind, str)
+            or not isinstance(identity, str)
+            or not isinstance(payload, bytes)
+        ):
+            raise ValueError("Invalid stored CodeGraph record types")
+        _update_hash(digest, kind, identity, payload)
+        yield kind, identity, payload
     if digest.hexdigest() != expected_hash:
         raise ValueError("Stored CodeGraph records are incomplete or modified")
 

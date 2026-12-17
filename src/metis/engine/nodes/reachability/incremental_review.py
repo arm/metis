@@ -223,23 +223,21 @@ class IncrementalGraphReviewer:
             # Retrieved source has no revision identity in the packet cache key.
             options = replace(options, checkpoint_session=None)
         discovery_graph = evidence_graph or graph
-        node_ids = tuple(sorted(graph.nodes, key=partial(_node_sort_key, graph)))
-        if selected_node_ids is not None:
-            node_ids = tuple(
-                node_id for node_id in node_ids if node_id in selected_node_ids
-            )
-        represented_edges = {
-            (node.unique_name, callee)
+        node_ids = (
+            graph.nodes.keys()
+            if selected_node_ids is None
+            else graph.nodes.keys() & selected_node_ids
+        )
+        represented_edge_count = sum(
+            len({callee for callee in node.resolved_calls if callee in graph.nodes})
             for node in graph.nodes.values()
-            for callee in node.resolved_calls
-            if callee in graph.nodes
-        }
+        )
         emit_progress(
             options.progress_callback,
             Progress.FRONTIER_REVIEW_START,
             frontiers=1,
             nodes=len(node_ids),
-            edges=len(represented_edges),
+            edges=represented_edge_count,
         )
         contracts = augment_function_contracts(
             graph,
@@ -252,7 +250,7 @@ class IncrementalGraphReviewer:
         )
         packets, build_failures = self._build_packets(
             graph,
-            node_ids,
+            (graph.nodes[name] for name in node_ids),
             options=options,
             memory_service=memory_service,
             evidence_graph=discovery_graph,
@@ -261,7 +259,6 @@ class IncrementalGraphReviewer:
         )
         responses = self._review_frontier_packets(
             graph,
-            node_ids,
             packets,
             jobs=jobs,
             options=options,
@@ -277,11 +274,13 @@ class IncrementalGraphReviewer:
             str,
             tuple[finding_admission._GroundedNecessaryAlternative, ...],
         ] = {}
-        statuses: dict[str, list[bool]] = defaultdict(list)
+        reviewed: dict[str, bool] = {}
         for packet, response in responses.results:
             analysis = response.analysis if response is not None else None
             for node in packet.nodes:
-                statuses[node.unique_name].append(analysis is not None)
+                reviewed[node.unique_name] = (
+                    reviewed.get(node.unique_name, True) and analysis is not None
+                )
             if analysis is None:
                 continue
             for finding, alternatives in self._anchor_reviews(
@@ -292,11 +291,7 @@ class IncrementalGraphReviewer:
                 findings_by_id[finding.id] = finding
                 necessary_alternatives_by_id[finding.id] = alternatives
 
-        failed_node_ids = {
-            node_id
-            for node_id in node_ids
-            if not statuses.get(node_id) or not all(statuses[node_id])
-        }
+        failed_node_ids = {node_id for node_id in node_ids if not reviewed.get(node_id)}
         failed_node_ids.update(failure.function_id for failure in failures)
         admitted_ids, contradicted_finding_count = (
             finding_admission._admitted_finding_ids(
@@ -322,8 +317,8 @@ class IncrementalGraphReviewer:
         )
         stats = FrontierReviewStats(
             planned_node_count=len(node_ids),
-            reviewed_node_count=len(set(node_ids) - failed_node_ids),
-            represented_edge_count=len(represented_edges),
+            reviewed_node_count=len(node_ids - failed_node_ids),
+            represented_edge_count=represented_edge_count,
             packet_count=responses.packet_count,
             contradicted_finding_count=contradicted_finding_count,
         )
@@ -355,7 +350,6 @@ class IncrementalGraphReviewer:
     def _review_frontier_packets(
         self,
         graph: CodeGraph,
-        node_ids: tuple[str, ...],
         initial_packets: list[_FrontierPacket],
         *,
         jobs: NodeJobs,
@@ -365,7 +359,7 @@ class IncrementalGraphReviewer:
         contracts: Mapping[str, FunctionContract] | None = None,
         model_tools: tuple[Any, ...] = (),
     ) -> _FrontierResponses:
-        pending = list(initial_packets)
+        pending = initial_packets
         results: list[tuple[_FrontierPacket, _PacketResponse | None]] = []
         failures: set[FrontierReviewFailure] = set()
         packet_count = 0
@@ -440,10 +434,9 @@ class IncrementalGraphReviewer:
                 ):
                     children, child_failures = self._build_packets(
                         graph,
-                        node_ids,
+                        nodes,
                         options=options,
                         memory_service=memory_service,
-                        selected_node_ids={node.unique_name for node in nodes},
                         evidence_graph=evidence_graph,
                         contracts=contracts,
                         model_tools=model_tools,
@@ -463,29 +456,22 @@ class IncrementalGraphReviewer:
     def _build_packets(
         self,
         graph: CodeGraph,
-        node_ids: tuple[str, ...],
+        nodes: Iterable[FunctionNode],
         *,
         options: ReachabilityReviewOptions,
         memory_service: MemoryService | None,
-        selected_node_ids: set[str] | None = None,
         evidence_graph: CodeGraph | None = None,
         contracts: Mapping[str, FunctionContract] | None = None,
         model_tools: tuple[Any, ...] = (),
     ) -> tuple[list[_FrontierPacket], set[FrontierReviewFailure]]:
         discovery_graph = evidence_graph or graph
-        nodes = [
-            node
-            for node_id in node_ids
-            if selected_node_ids is None or node_id in selected_node_ids
-            if (node := graph.get_node(node_id)) is not None
-        ]
-        candidate_node_ids = {node.unique_name for node in nodes}
         nodes_by_file: dict[str, list[FunctionNode]] = defaultdict(list)
+        unscheduled: set[str] = set()
         for node in nodes:
             nodes_by_file[node.file_path].append(node)
+            unscheduled.add(node.unique_name)
 
         packets: list[_FrontierPacket] = []
-        scheduled_node_ids: set[str] = set()
         failures: set[FrontierReviewFailure] = set()
         ordered_files = sorted(nodes_by_file)
         emit_phase_progress(
@@ -559,7 +545,6 @@ class IncrementalGraphReviewer:
                     )
                     continue
                 for chunk_nodes, source_text in chunks:
-                    packet_node_ids = tuple(node.unique_name for node in chunk_nodes)
                     body_text = self._render_discovery_body(
                         discovery_graph,
                         chunk_nodes,
@@ -612,24 +597,17 @@ class IncrementalGraphReviewer:
                             reasoning_effort=options.reasoning_effort,
                         )
                     )
-                    scheduled_node_ids.update(packet_node_ids)
+                    unscheduled.difference_update(
+                        node.unique_name for node in chunk_nodes
+                    )
             emit_phase_progress(
                 options.progress_callback,
                 "evidence",
                 completed,
                 len(ordered_files),
             )
-        failed_node_ids = {failure.function_id for failure in failures}
-        failures.update(
-            _review_failures(
-                "missing_source",
-                (
-                    node_id
-                    for node_id in candidate_node_ids - scheduled_node_ids
-                    if node_id not in failed_node_ids
-                ),
-            )
-        )
+        unscheduled.difference_update(failure.function_id for failure in failures)
+        failures.update(_review_failures("missing_source", unscheduled))
         return packets, failures
 
     def _system_prompt(
@@ -811,7 +789,7 @@ class IncrementalGraphReviewer:
         packet: _FrontierPacket,
         raw: object,
     ) -> _PacketAnalysis | None:
-        discovery_response = _parse_review_response(
+        discovery_response = coerce_response_model(
             raw,
             _DiscoveryReviewResponseModel,
         )
@@ -1001,9 +979,6 @@ class IncrementalGraphReviewer:
             "response_schema": response_schema_json,
         }
         return stable_json_hash(payload)
-
-
-_parse_review_response = coerce_response_model
 
 
 def _valid_necessary_condition_alternatives(

@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -53,38 +54,28 @@ def test_triage_adds_available_codegraph_evidence(engine, monkeypatch):
         lambda _navigation, _rounds, _model=None: workflow,
     )
 
-    engine._triage_classifier.classify(
-        SimpleNamespace(
-            message="issue",
-            file_path="src/example.c",
-            line=12,
-            rule_id="R1",
-            snippet="target();",
-        ),
-        [],
-        None,
-        navigation=engine.capabilities["navigation"],
-        codegraph=graph,
+    classifier = engine._triage_classifier
+    finding = SimpleNamespace(
+        message="issue",
+        file_path="src/example.c",
+        line=12,
+        rule_id="R1",
+        snippet="target();",
     )
-
+    navigation = engine.capabilities["navigation"]
+    lookup = classifier.prepare_codegraph(graph, ())
+    classifier.classify(
+        finding, [], None, navigation=navigation, codegraph_context=lookup
+    )
     request = workflow.triage.call_args.args[0]
     assert "target: src/example.c::target" in request["codegraph_context"]
     assert "direct callees: src/example.c::sink" in request["codegraph_context"]
 
-    engine._triage_classifier.classify(
-        SimpleNamespace(
-            message="issue",
-            file_path="src/example.c",
-            line=12,
-            rule_id="R1",
-            snippet="target();",
-        ),
-        [],
-        None,
-        navigation=engine.capabilities["navigation"],
-        codegraph=graph,
-        unavailable_files=("src/example.c",),
+    failed = str(Path(engine.codebase_path) / "src/example.c")
+    unavailable = classifier.prepare_codegraph(graph, (failed,))
+    classifier.classify(
+        finding, [], None, navigation=navigation, codegraph_context=unavailable
     )
-
-    request = workflow.triage.call_args.args[0]
-    assert "codegraph_context" not in request
+    assert "codegraph_context" not in workflow.triage.call_args.args[0]
+    assert "direct callers: src/example.c::target" in lookup("src/example.c", 30)
+    assert lookup("missing.c", 12) == ""

@@ -6,8 +6,6 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from collections.abc import Mapping
-from collections.abc import Sequence
 from concurrent.futures import CancelledError
 from typing import Any
 from typing import TYPE_CHECKING
@@ -59,6 +57,32 @@ class TriageClassifierService:
         self._max_input_tokens = max_input_tokens
         self._local = threading.local()
 
+    def prepare_codegraph(
+        self, graph: CodeGraph, failed_files: tuple[str, ...]
+    ) -> Callable[[str, int], str]:
+        """Bind one graph revision and its lookup tables to this triage run."""
+        unavailable = {self._normalize_path(path) for path in failed_files}
+        file_nodes: dict[str, list[FunctionNode]] = {}
+        for node in graph.nodes.values():
+            if node.file_path not in unavailable:
+                file_nodes.setdefault(node.file_path, []).append(node)
+        callers = {
+            name: tuple(dict.fromkeys(names))
+            for name, names in _build_reverse_edges(graph, str).items()
+        }
+
+        def context_for(file_path: str, line: int) -> str:
+            target = function_for_location(
+                graph, file_path, line, nodes=file_nodes.get(file_path, ())
+            )
+            if target is None:
+                return ""
+            return _codegraph_context(
+                graph, target, callers.get(target.unique_name, ())
+            )
+
+        return context_for
+
     def classify(
         self,
         finding: Any,
@@ -67,15 +91,11 @@ class TriageClassifierService:
         *,
         navigation: NavigationCapability,
         profiled: bool = False,
-        codegraph: CodeGraph | None = None,
-        unavailable_files: tuple[str, ...] = (),
+        codegraph_context: Callable[[str, int], str] | None = None,
         model: str | None = None,
         model_tool_max_rounds: int | None = None,
-        codegraph_file_nodes: Mapping[str, Sequence[FunctionNode]] | None = None,
-        codegraph_callers: Mapping[str, Sequence[str]] | None = None,
     ) -> dict | None:
         normalized_path = self._normalize_path(finding.file_path)
-        unavailable = {self._normalize_path(path) for path in unavailable_files}
         request: TriageRequest = {
             "finding_message": finding.message,
             "finding_file_path": normalized_path if profiled else finding.file_path,
@@ -92,14 +112,8 @@ class TriageClassifierService:
             "triage_language_guidance": self._language_guidance(finding.file_path),
             "threat_model_context": threat_model_context,
         }
-        if codegraph is not None and normalized_path not in unavailable:
-            context = _codegraph_context(
-                codegraph,
-                normalized_path,
-                finding.line,
-                file_nodes=codegraph_file_nodes,
-                callers_by_node=codegraph_callers,
-            )
+        if codegraph_context is not None:
+            context = codegraph_context(normalized_path, finding.line)
             if context:
                 request["codegraph_context"] = context
         return self._workflow(navigation, model_tool_max_rounds, model).triage(request)
@@ -163,28 +177,8 @@ class TriageClassifierService:
 
 
 def _codegraph_context(
-    graph: CodeGraph,
-    file_path: str,
-    line: int,
-    *,
-    file_nodes: Mapping[str, Sequence[FunctionNode]] | None = None,
-    callers_by_node: Mapping[str, Sequence[str]] | None = None,
+    graph: CodeGraph, target: FunctionNode, callers: tuple[str, ...]
 ) -> str:
-    target = function_for_location(
-        graph,
-        file_path,
-        line,
-        nodes=file_nodes.get(file_path, ()) if file_nodes is not None else None,
-    )
-    if target is None:
-        return ""
-    callers = (
-        tuple(
-            dict.fromkeys(_build_reverse_edges(graph, str).get(target.unique_name, ()))
-        )
-        if callers_by_node is None
-        else callers_by_node.get(target.unique_name, ())
-    )
     callees = sorted(target.resolved_calls)
     unresolved = sorted(graph.unresolved_calls_for(target))
     facts = [

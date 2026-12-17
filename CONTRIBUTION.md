@@ -19,10 +19,10 @@ uv pip install -e '.[dev]'
 uv run --no-sync pre-commit install
 ```
 
-Install the PostgreSQL extra only when working on that backend:
+To include the mocked PostgreSQL adapter tests, install both extras:
 
 ```bash
-uv pip install -e '.[postgres]'
+uv pip install -e '.[dev,postgres]'
 ```
 
 3. Run tests to ensure everything is working:
@@ -32,8 +32,9 @@ uv run --no-sync pytest
 ```
 
 `pytest.ini` supplies the standard quiet/reporting options. Real PostgreSQL
-integration tests are skipped unless explicitly enabled with `--postgres` and a
-local service; mocked backend tests run normally.
+integration tests also need a disposable local database with pgvector.
+Set `METIS_TEST_POSTGRES_DSN` to its connection URL and pass `--postgres`
+to run them. The mocked adapter tests need no running service.
 
 ## License Headers
 
@@ -72,9 +73,16 @@ uv run --no-sync pre-commit run --all-files --show-diff-on-failure
 uv run --no-sync pre-commit run --hook-stage manual 'Test Coverage' --all-files --show-diff-on-failure
 ```
 
-The configured hooks and CI workflow are the authority for current checks and
-supported test environments. Some hooks modify files; inspect the diff and
-rerun. CodeQL provides additional security analysis.
+CI runs the default development install on Python 3.12 and 3.13 on Linux and
+macOS. The Python 3.14 Linux job also installs the PostgreSQL adapter. Check
+the skip summary for missing optional dependencies. Some hooks modify files,
+so inspect the diff and rerun. CodeQL provides additional security analysis.
+
+Keep model option combinations in focused request tests. Use the full CLI
+workflow for behavior that spans runs, such as cache reuse and invalidation.
+For performance regressions, assert observable results and bound the work
+where possible. Use `uv run --no-sync pytest --durations=15` to identify
+expensive cases before adding more parameter combinations.
 
 Temporary-repository fixtures must clear inherited repository-local Git variables
 before running Git or Metis. The `openai_cli` fixture uses

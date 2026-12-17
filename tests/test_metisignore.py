@@ -12,7 +12,6 @@ import threading
 import pathspec
 import pytest
 
-import metis.engine.capabilities.indexing as indexing_service_mod
 from metis.engine import MetisEngine
 from metis.engine import ExecutionGraphError
 from metis.engine.nodes.simple_llm_review.service import SimpleLlmReviewService
@@ -737,7 +736,7 @@ def test_index_prepare_nodes_respects_nested_metisignore_allowlist(
 
     captured = {}
 
-    def _fake_prepare_nodes_iter(code_docs, doc_docs, *_args):
+    def _fake_prepare_nodes_iter(code_docs, doc_docs):
         captured["code_ids"] = [doc.id_ for doc in code_docs]
         captured["doc_ids"] = [doc.id_ for doc in doc_docs]
         if False:
@@ -745,7 +744,7 @@ def test_index_prepare_nodes_respects_nested_metisignore_allowlist(
         return (["code-node"], ["doc-node"])
 
     monkeypatch.setattr(
-        indexing_service_mod, "prepare_nodes_iter", _fake_prepare_nodes_iter
+        engine.indexing, "_prepare_nodes_iter", _fake_prepare_nodes_iter
     )
 
     engine.indexing.index_prepare_nodes()

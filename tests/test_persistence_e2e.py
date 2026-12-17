@@ -29,7 +29,6 @@ from metis.engine.nodes.codegraph import CodeGraphService
 from metis.engine.nodes.codegraph import store as graph_store
 from metis.engine.nodes.codegraph.store import SQLiteCodeGraphStore
 from metis.engine.repository import EngineRepository
-from metis.engine.runtime import EngineState
 from metis.engine.stages.review.checkpoints import ReviewCheckpointSession
 from metis.memory import MemoryRecord
 from metis.memory import MemoryService
@@ -95,9 +94,7 @@ def _graph_service(root, factory):
         review_code_include_paths=[],
         review_code_exclude_paths=[],
     )
-    return CodeGraphService(
-        config, EngineRepository(config, EngineState()), {"fixture": factory}
-    )
+    return CodeGraphService(config, EngineRepository(config), {"fixture": factory})
 
 
 def _save_graph(

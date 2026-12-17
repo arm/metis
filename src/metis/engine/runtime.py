@@ -3,12 +3,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from threading import Lock, RLock, local
+from dataclasses import dataclass
+from dataclasses import field
+from threading import Lock
+from threading import RLock
+from threading import local
+from typing import TYPE_CHECKING
 from typing import Any
 
 from metis.usage import UsageRuntime
 from metis.runtime_settings import CapabilityRuntimeSettings
+
+if TYPE_CHECKING:
+    from metis.plugins.registry import LanguagePluginRegistry
 
 
 @dataclass(slots=True)
@@ -36,17 +43,12 @@ class EngineConfig:
     capability_settings: CapabilityRuntimeSettings
     memory_config: dict[str, Any]
     threat_model_config: dict[str, Any]
-    language_registry: Any
+    language_registry: LanguagePluginRegistry
     memory_service: Any = None
-    code_exts: set[str] = field(default_factory=set)
-    ext_plugin_map: dict[str, Any] = field(default_factory=dict)
-    ext_pattern_plugin_map: list[tuple[str, Any]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
 class EngineState:
-    splitter_cache: dict[str, Any] = field(default_factory=dict)
-    doc_splitter: Any | None = None
     review_graphs: dict[tuple[bool, bool, str], Any] = field(default_factory=dict)
     ask_graph: Any | None = None
     retriever_code: Any | None = None

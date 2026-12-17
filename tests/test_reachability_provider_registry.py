@@ -29,9 +29,9 @@ from metis.engine.codegraph import LoopStructure
 from metis.engine.codegraph import SymbolReference
 from metis.engine.codegraph import Tag
 from metis.engine.codegraph import ValueAssignment
+from metis.engine.codegraph.provider import CODEGRAPH_PROGRESS
 from metis.engine.nodes.codegraph import CodeGraphSemanticsCatalog
 from metis.engine.nodes.codegraph import CodeGraphService
-from metis.engine.nodes.codegraph.progress import CODEGRAPH_PROGRESS
 from metis.plugins.c_family.semantics import CFamilyCodeGraphSemantics
 
 
@@ -354,7 +354,14 @@ def test_materialize_restarts_when_source_changes_during_build(tmp_path):
     assert service.load(reference).get_node("module.py::entry_2") is not None
 
 
-def test_load_rejects_incomplete_stored_codegraph(tmp_path):
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "DELETE FROM codegraph_records WHERE kind = 'node'",
+        "UPDATE codegraph_records SET payload = 123 WHERE kind = 'processed'",
+    ],
+)
+def test_load_rejects_invalid_stored_codegraph(tmp_path, damage):
     graph = CodeGraph()
     graph.add_node(FunctionNode("module.py::entry", "module.py", "entry", 1))
     service = CodeGraphService(
@@ -369,10 +376,7 @@ def test_load_rejects_incomplete_stored_codegraph(tmp_path):
         ) as connection,
         connection,
     ):
-        connection.execute(
-            "DELETE FROM codegraph_records WHERE kind = 'node' AND identity = ?",
-            ("module.py::entry",),
-        )
+        connection.execute(damage)
 
     with pytest.raises(RuntimeError, match="Stored CodeGraph.*is invalid"):
         service.load(reference)
@@ -425,7 +429,15 @@ def test_materialize_replaces_main_branch_store_schema(tmp_path):
     assert schema_version == 2
 
 
-def test_failed_persistence_keeps_previous_graph(tmp_path):
+@pytest.mark.parametrize(
+    "operation,failure",
+    [
+        ("INSERT ON codegraph_records", "ABORT, 'blocked'"),
+        ("INSERT ON canonical_codegraph", "IGNORE"),
+        ("UPDATE OF content_hash ON canonical_codegraph", "IGNORE"),
+    ],
+)
+def test_failed_persistence_keeps_previous_graph(tmp_path, operation, failure):
     source = tmp_path / "module.py"
     source.write_text("first", encoding="utf-8")
     builds = 0
@@ -447,12 +459,11 @@ def test_failed_persistence_keeps_previous_graph(tmp_path):
     store_path = tmp_path / ".metis" / "codegraph.sqlite3"
     with closing(sqlite3.connect(store_path)) as connection, connection:
         connection.execute(
-            """
-            CREATE TRIGGER reject_blocked_node
-            BEFORE INSERT ON codegraph_records
-            WHEN NEW.kind = 'node' AND NEW.identity = 'module.py::blocked'
+            f"""
+            CREATE TRIGGER reject_save
+            BEFORE {operation}
             BEGIN
-                SELECT RAISE(ABORT, 'blocked');
+                SELECT RAISE({failure});
             END
             """
         )
@@ -462,6 +473,9 @@ def test_failed_persistence_keeps_previous_graph(tmp_path):
         service.materialize()
 
     with closing(sqlite3.connect(store_path)) as connection, connection:
+        assert connection.execute(
+            "SELECT revision FROM canonical_codegraph"
+        ).fetchall() == [(first.revision,)]
         stored_names = tuple(
             row[0]
             for row in connection.execute(

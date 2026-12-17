@@ -13,6 +13,7 @@ from metis.engine import ExecutionGraphError
 from metis.engine.capabilities.navigation import NavigationCapability
 from metis.engine.execution import ExecutionStatus
 from metis.engine.stages.triage.models import TriageRun
+from metis.engine.stages.triage.service import TriageService
 from metis.engine.stages.triage.storage import TriageStore
 from metis.sarif.models import SarifPayload
 from metis.sarif.triage import apply_triage_annotations
@@ -22,7 +23,7 @@ from metis.sarif.triage import TRIAGE_ANNOTATION_KEYS
 from metis.sarif.writer import generate_sarif
 
 
-def test_triage_run_preserves_selected_and_unhandled_findings(engine, node_jobs):
+def test_triage_run_preserves_selected_and_unhandled_findings(node_jobs):
     findings = [
         {"message": {"text": message}} for message in ("prior", "unhandled", "selected")
     ]
@@ -30,7 +31,7 @@ def test_triage_run_preserves_selected_and_unhandled_findings(engine, node_jobs)
     original = TriageRun.from_payload(payload)
     pending = replace(original, remaining=original.remaining[1:], processed=1)
     classifier = Mock(side_effect=[None, {"status": "invalid", "reason": "Guarded"}])
-    result = engine._triage_service.triage_run(
+    result = TriageService().triage_run(
         pending, classifier=classifier, jobs=node_jobs.limit(1)
     )
     assert [call.args[0].message for call in classifier.call_args_list] == [
@@ -441,7 +442,7 @@ def test_triage_payload_writes_evidence_metadata(engine, monkeypatch, decision_s
 
 @pytest.mark.parametrize("checkpoint_cancels", [False, True])
 def test_triage_cancellation_collects_completed_outcomes_before_final_checkpoint(
-    engine, node_jobs, checkpoint_cancels
+    node_jobs, checkpoint_cancels
 ):
     payload = {
         "version": "2.1.0",
@@ -482,7 +483,7 @@ def test_triage_cancellation_collects_completed_outcomes_before_final_checkpoint
         snapshots.append(json.loads(json.dumps(payload)))
 
     with pytest.raises(CancelledError) as raised:
-        engine._triage_service.triage_run(
+        TriageService().triage_run(
             run,
             classifier=classify,
             jobs=node_jobs.with_cancellation(cancellation),
@@ -501,7 +502,7 @@ def test_triage_cancellation_collects_completed_outcomes_before_final_checkpoint
 
 @pytest.mark.parametrize("cancel_from", ["done", "error", "checkpoint"])
 def test_triage_callback_cancellation_preserves_first_completed_finding(
-    engine, node_jobs, cancel_from
+    node_jobs, cancel_from
 ):
     payload = {
         "version": "2.1.0",
@@ -527,7 +528,7 @@ def test_triage_callback_cancellation_preserves_first_completed_finding(
     )
 
     with pytest.raises(CancelledError, match="callback cancellation"):
-        engine._triage_service.triage_run(
+        TriageService().triage_run(
             run,
             classifier=classifier,
             jobs=node_jobs.limit(1),

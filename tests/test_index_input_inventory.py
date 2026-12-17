@@ -21,7 +21,7 @@ def inventory(index_engine, tmp_path, monkeypatch):
     embeddings = Mock(return_value=(None, None))
     monkeypatch.setattr(index_engine.indexing, "_get_embedding_models", embeddings)
 
-    def prepare(code_docs, doc_docs, *_args):
+    def prepare(code_docs, doc_docs):
         prepared.extend(
             Path(doc.metadata["file_path"]) for doc in [*code_docs, *doc_docs]
         )
@@ -31,9 +31,7 @@ def inventory(index_engine, tmp_path, monkeypatch):
     def no_discovery(*_args, **_kwargs):
         pytest.fail("Explicit inventory performed discovery or ignore matching")
 
-    monkeypatch.setattr(
-        "metis.engine.capabilities.indexing.prepare_nodes_iter", prepare
-    )
+    monkeypatch.setattr(index_engine.indexing, "_prepare_nodes_iter", prepare)
     monkeypatch.setattr("metis.engine.capabilities.indexing.os.walk", no_discovery)
     monkeypatch.setattr(index_engine.repository, "load_metisignore", no_discovery)
     monkeypatch.setattr(index_engine.repository, "is_metisignored", no_discovery)

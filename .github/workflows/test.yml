@@ -14,6 +14,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15]
         python-version: ["3.12", "3.13"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.14"
+            extras: dev,postgres
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -32,7 +36,9 @@ jobs:
         run: uv venv --python ${{ matrix.python-version }}
 
       - name: Install test dependencies
-        run: uv pip install -e '.[dev]'
+        env:
+          EXTRAS: ${{ matrix.extras || 'dev' }}
+        run: uv pip install -e ".[$EXTRAS]"
 
       - name: Download parser and tokenizer data
         run: |

@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 
     from metis.engine.repository import EngineRepository
     from metis.engine.runtime import EngineConfig
+    from .output import StreamingOutput
 
 
 _active_services: ContextVar[tuple[tuple[ExecutionGraphService, Event], ...]] = (
@@ -189,6 +190,28 @@ class ExecutionGraphService:
                 "codegraph": codegraph,
             },
             include_triaged=include_triaged,
+            output=output,
+        )
+
+    def execute_triage_file(
+        self,
+        *,
+        output: StreamingOutput,
+        codegraph: CodeGraphReference | None = None,
+        include_triaged: bool | None = None,
+        callbacks: Mapping[str, object] | None = None,
+    ) -> ExecutionResult:
+        """The file supplies the findings. Only source preparation precedes triage."""
+        return self._execute_stages(
+            ("triage",),
+            overrides={
+                "triage": {
+                    "sarif": SarifPayload(version="2.1.0", runs=()),
+                    "codegraph": codegraph,
+                }
+            },
+            include_triaged=include_triaged,
+            callbacks=callbacks,
             output=output,
         )
 

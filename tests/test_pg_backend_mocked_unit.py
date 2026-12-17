@@ -9,10 +9,15 @@ from unittest.mock import Mock
 import pytest
 
 
-def test_pg_vectorstore_mocked_init(monkeypatch):
-    pgvector_store = pytest.importorskip("metis.vector_store.pgvector_store")
-    from metis.vector_store.pgvector_store import PGVectorStoreImpl
+@pytest.fixture
+def pgvector_store():
+    pytest.importorskip("llama_index.vector_stores.postgres")
+    from metis.vector_store import pgvector_store
 
+    return pgvector_store
+
+
+def test_pg_vectorstore_mocked_init(monkeypatch, pgvector_store):
     code_store = Mock()
     docs_store = Mock()
     from_params = Mock(side_effect=[code_store, docs_store])
@@ -22,7 +27,7 @@ def test_pg_vectorstore_mocked_init(monkeypatch):
         pgvector_store.StorageContext, "from_defaults", context_from_defaults
     )
 
-    pg = PGVectorStoreImpl(
+    pg = pgvector_store.PGVectorStoreImpl(
         connection_string="postgresql://metis_user:metis_password@localhost:5432/metis_db",
         project_schema="test_schema",
         embed_model_code=Mock(),
@@ -48,9 +53,8 @@ def test_pg_vectorstore_mocked_init(monkeypatch):
 
 @pytest.mark.parametrize("failed_store", [0, 1], ids=["code", "docs"])
 def test_pg_vectorstore_setup_failure_is_not_marked_initialized(
-    monkeypatch, failed_store
+    monkeypatch, pgvector_store, failed_store
 ):
-    pgvector_store = pytest.importorskip("metis.vector_store.pgvector_store")
     from metis.exceptions import VectorStoreInitError
 
     stores = [Mock(), Mock()]
@@ -74,8 +78,9 @@ def test_pg_vectorstore_setup_failure_is_not_marked_initialized(
     [(Mock, False), (AsyncMock, False), (AsyncMock, True)],
     ids=["sync", "async", "async-in-running-loop"],
 )
-def test_pg_vectorstore_close_completes_store_close(monkeypatch, close, running_loop):
-    pgvector_store = pytest.importorskip("metis.vector_store.pgvector_store")
+def test_pg_vectorstore_close_completes_store_close(
+    monkeypatch, pgvector_store, close, running_loop
+):
     stores = [Mock(close=close()), Mock(close=close())]
     monkeypatch.setattr(
         pgvector_store.PGVectorStore, "from_params", Mock(side_effect=stores)
@@ -101,10 +106,9 @@ def test_pg_vectorstore_close_completes_store_close(monkeypatch, close, running_
             store.close.assert_awaited_once_with()
 
 
-def test_pg_vectorstore_passes_halfvec_and_rewrites_hnsw_dist_method(monkeypatch):
-    pgvector_store = pytest.importorskip("metis.vector_store.pgvector_store")
-    from metis.vector_store.pgvector_store import PGVectorStoreImpl
-
+def test_pg_vectorstore_passes_halfvec_and_rewrites_hnsw_dist_method(
+    monkeypatch, pgvector_store
+):
     from_params = Mock(side_effect=[Mock(), Mock()])
     monkeypatch.setattr(pgvector_store.PGVectorStore, "from_params", from_params)
     monkeypatch.setattr(
@@ -113,7 +117,7 @@ def test_pg_vectorstore_passes_halfvec_and_rewrites_hnsw_dist_method(monkeypatch
         Mock(side_effect=["code_ctx", "docs_ctx"]),
     )
 
-    pg = PGVectorStoreImpl(
+    pg = pgvector_store.PGVectorStoreImpl(
         connection_string="postgresql://metis_user:metis_password@localhost:5432/metis_db",
         project_schema="test_schema",
         embed_model_code=Mock(),
@@ -136,10 +140,7 @@ def test_pg_vectorstore_passes_halfvec_and_rewrites_hnsw_dist_method(monkeypatch
         assert call.kwargs["hnsw_kwargs"]["hnsw_dist_method"] == "halfvec_cosine_ops"
 
 
-def test_pg_vectorstore_preserves_none_hnsw_kwargs(monkeypatch):
-    pgvector_store = pytest.importorskip("metis.vector_store.pgvector_store")
-    from metis.vector_store.pgvector_store import PGVectorStoreImpl
-
+def test_pg_vectorstore_preserves_none_hnsw_kwargs(monkeypatch, pgvector_store):
     from_params = Mock(side_effect=[Mock(), Mock()])
     monkeypatch.setattr(pgvector_store.PGVectorStore, "from_params", from_params)
     monkeypatch.setattr(
@@ -148,7 +149,7 @@ def test_pg_vectorstore_preserves_none_hnsw_kwargs(monkeypatch):
         Mock(side_effect=["code_ctx", "docs_ctx"]),
     )
 
-    pg = PGVectorStoreImpl(
+    pg = pgvector_store.PGVectorStoreImpl(
         connection_string="postgresql://metis_user:metis_password@localhost:5432/metis_db",
         project_schema="test_schema",
         embed_model_code=Mock(),

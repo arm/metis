@@ -28,7 +28,6 @@ from metis.runlog import RunLogSession
 from metis.runlog import bind_runlog
 from metis.runtime_settings import CapabilityRuntimeSettings
 from metis.runtime_settings import TriageOptions
-from metis.sarif.models import SarifPayload
 from metis.usage import UsageRuntime
 from metis.vector_store.base import BaseVectorStore
 
@@ -198,12 +197,10 @@ class MetisEngine:
             memory_config=memory_config,
             threat_model_config=dict(kwargs.get("threat_model_config") or {}),
             language_registry=language_registry,
-            code_exts=set(language_registry.supported_code_extensions()),
         )
         self._state = EngineState()
         self.repository = EngineRepository(
             self._config,
-            self._state,
             load_repository_prompt=kwargs.get("load_repository_prompt", False),
         )
         selected_capabilities = execution_config.selected_capabilities()
@@ -256,7 +253,6 @@ class MetisEngine:
                 review_graph_factory=self._get_review_graph,
             )
             self.execution = builtin_execution.execution
-            self._triage_service = builtin_execution.triage_service
             self._triage_classifier = builtin_execution.triage_classifier
             self._config.memory_service = self.capabilities.get("memory")
         except BaseException as exc:
@@ -502,7 +498,7 @@ class MetisEngine:
         options: TriageOptions | None = None,
     ) -> dict[str, object]:
         """Triage a JSON report with the built-in classifier and return its path."""
-        if self._triage_service is None:
+        if "triage" not in self.execution.stages:
             raise RuntimeError("Triage stage is not configured")
         if not self.supports_file_triage:
             raise RuntimeError(
@@ -513,14 +509,8 @@ class MetisEngine:
             "triage_file",
             None,
             {"triage"},
-            run=lambda output: self.execution._execute_stages(
-                ("triage",),
-                overrides={
-                    "triage": {
-                        "sarif": SarifPayload(version="2.1.0", runs=()),
-                        "codegraph": codegraph,
-                    }
-                },
+            run=lambda output: self.execution.execute_triage_file(
+                codegraph=codegraph,
                 include_triaged=options.include_triaged,
                 callbacks=output.callbacks(
                     _triage_callbacks(

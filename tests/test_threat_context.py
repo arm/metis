@@ -41,8 +41,6 @@ def _config(tmp_path, *, with_model=False):
             "docs": {"supported_extensions": [".md", ".html", ".txt", ".pdf", ".rst"]}
         },
         metisignore_file=".metisignore",
-        language_registry=None,
-        code_exts={".c"},
         review_code_include_paths=[],
         review_code_exclude_paths=[],
         max_token_length=100000,

@@ -341,24 +341,28 @@ def assert_reports(root, source, *, triaged):
     return sarif
 
 
-@pytest.mark.parametrize("document_present", [True, False], ids=["document", "missing"])
 @pytest.mark.parametrize(
-    ("model", "query"),
-    [
-        ("gpt-6-astra", {}),
-        ("gpt-4.1", {}),
-        ("gpt-4.1", {"temperature": None}),
-        ("gpt-4.1", {"temperature": 0.0}),
-        ("gpt-4.1", {"temperature": 0.7}),
-    ],
-    ids=["reasoning", "omitted", "null", "zero", "configured"],
+    "query",
+    [{}, {"temperature": None}, {"temperature": 0.0}, {"temperature": 0.7}],
+    ids=["omitted", "null", "zero", "configured"],
 )
+def test_cli_forwards_temperature_through_review_and_triage(openai_cli, query):
+    _, source, config, run = openai_cli
+    config["llm_provider"]["model"] = "gpt-4.1"
+    config["query"].update(query)
+    finding = review_response(source)["reviews"][0]
+    review, triage = run([(None, {"reviews": [finding]}), triage_response(source, 1)])
+    assert review["model"] == triage["model"] == "gpt-4.1"
+
+
+@pytest.mark.parametrize("document_present", [True, False], ids=["document", "missing"])
 def test_combined_cli_refreshes_and_reuses_repository_context(
-    openai_cli, document_present, model, query
+    openai_cli, document_present
 ):
     root, source, config, run = openai_cli
-    config["llm_provider"]["model"] = model
-    config["query"].update(query)
+    if not document_present:
+        config["llm_provider"]["model"] = "gpt-4.1"
+        config["query"]["temperature"] = 0.0
     graph = config["metis_engine"]["execution"]["stages"]
     graph["initialize"]["nodes"]["codegraph"] = {}
     graph["initialize"]["outputs"]["codegraph"] = "codegraph.codegraph"

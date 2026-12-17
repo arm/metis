@@ -12,9 +12,7 @@ from metis.engine.codegraph import CallSite
 from metis.engine.codegraph import CodeGraph
 from metis.engine.codegraph import FunctionNode
 from metis.engine.codegraph import SymbolReference
-from metis.engine.nodes.codegraph.annotations import (
-    GLOBAL_INITIALIZER_ENTRYPOINT_REASON,
-)
+from metis.engine.codegraph.semantics import GLOBAL_INITIALIZER_ENTRYPOINT_REASON
 
 from .ast import ANONYMOUS_NAMESPACE_SCOPE
 from .ast import CFamilyCallSite

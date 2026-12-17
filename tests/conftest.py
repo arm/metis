@@ -148,13 +148,6 @@ def pytest_addoption(parser):
     )
 
 
-def pytest_configure(config):
-    config.addinivalue_line(
-        "markers",
-        "postgres: tests that require a local Postgres service",
-    )
-
-
 def pytest_runtest_setup(item):
     if "postgres" in item.keywords and not item.config.getoption("--postgres"):
         pytest.skip("Use --postgres to run this test")
