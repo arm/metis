@@ -181,7 +181,24 @@ def test_triage_schema_rejects_inconclusive_without_unresolved_hops():
         )
 
 
-def test_triage_user_prompt_includes_language_navigation_guidance():
+def test_triage_selects_language_or_global_guidance_per_finding(
+    source_workflow, triage_request, monkeypatch
+):
+    invoke = Mock(return_value=None)
+    monkeypatch.setattr(source_workflow, "_invoke_triage_model", invoke)
+    source_workflow.triage_system_prompt = "Global analysis"
+    source_workflow.triage_decision_prompt = "Global task {triage_input} {tool_outputs}"
+    for guidance in ("Inspect drivers", " ", "Trace calls"):
+        source_workflow.triage({**triage_request, "triage_language_guidance": guidance})
+        system, user = invoke.call_args.args
+        assert system == (guidance.strip() or "Global analysis")
+        assert ("Global task" in user) == (not guidance.strip())
+        assert system not in user
+        assert "return a[i];" in user
+        assert triage_request["finding_message"] in user
+
+
+def test_triage_user_prompt_includes_language_and_threat_model():
     prompt = _build_user_prompt(
         {
             "finding_message": "unsafe call",
@@ -190,7 +207,6 @@ def test_triage_user_prompt_includes_language_navigation_guidance():
             "finding_rule_id": "AI001",
             "finding_snippet": "danger(x)",
             "triage_language": "python",
-            "triage_language_guidance": "Inspect decorators and validators first.",
             "threat_model_context": [
                 {
                     "summary": "Callers validate input.",
@@ -205,7 +221,6 @@ def test_triage_user_prompt_includes_language_navigation_guidance():
 
     assert "Language Context:" in prompt
     assert "- language: python" in prompt
-    assert "Inspect decorators and validators first." in prompt
     assert "Threat-Model Context:" in prompt
     assert "Callers validate input." in prompt
 

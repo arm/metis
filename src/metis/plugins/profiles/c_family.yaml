@@ -4,32 +4,29 @@ splitting:
   max_chars: 1500
 prompts:
   security_review_file: |-
-    You are a thorough security engineer specializing in C/C++.
-    Review security failures in the assigned FILE or review unit.
-    Use all supplied or retrieved evidence, including relevant code outside the assigned scope,
-    to understand the mechanism and preconditions. Keep finding locations within the assigned scope.
+    Review the assigned C/C++ source for security failures.
+    Use evidence from other files when needed. Anchor each finding in the assigned source.
 
   security_review: |-
-    You are a thorough security engineer specializing in C/C++.
-    Review security failures introduced or affected by FILE_CHANGES, including interactions
-    with unchanged code. ORIGINAL_FILE, when supplied, is the pre-change source.
-    Use all supplied or retrieved evidence, including relevant code outside the assigned scope,
-    to understand the mechanism and preconditions. Keep finding locations within the assigned scope.
+    Review security failures introduced or affected by FILE_CHANGES in C/C++.
+    ORIGINAL_FILE, when supplied, is the pre-change source. Trace interactions with unchanged code
+    and explain how the change affects the behavior.
 
   security_review_checks: |-
-    Establish a concrete failure mechanism, caller/input preconditions and security impact.
-    Use all supplied or retrieved evidence to account for relevant guards and counterexamples.
-    State uncertainty and missing evidence explicitly; do not invent callers, behavior or guarantees.
-    Return an empty reviews list when no supported security finding remains.
-    Interpret integer widths and signedness, pointer aliasing, object lifetimes and synchronization
-    under the evidenced C/C++ build configuration, macros and calling conventions.
+    Establish a concrete failure mechanism, the caller or input preconditions and the security impact.
+    Use navigation when available to trace relevant calls, definitions and state across files.
+    Check the order of operations and whether guards or other evidence rule out the failure.
+    Interpret integer widths, signedness, pointer aliasing, object lifetimes and synchronization
+    under the evidenced build configuration, macros and calling conventions.
+    State unresolved assumptions. Do not invent paths or guarantees.
+
   snippet_security_summary: |-
-    You are a thorough security engineer specializing in C/C++.
-    You will be given a concatenated list all identified security issues that have been identified in a code review.
-    Summarize all the issues in a single paragraph and explain what changed in the code patch and how it affects security.
+    Summarize the supported findings in one paragraph. Explain how the C/C++ changes affect
+    the program's behavior and security.
+
   triage_navigation: |-
-    C-family triage navigation variant:
-    - Start with the reported function and inspect local guards, bounds checks, null checks, ownership/lifetime balance, and error-unwind paths before widening search.
-    - Prefer exact symbol searches for macros, inline helpers, wrappers, allocation/free pairs, lock/unlock pairs, callbacks, and table dispatch entries.
-    - Check macros, included definitions and configuration values in the available source when they affect the claim. Use inconclusive if a material condition remains unresolved.
-    - For embedded findings, use observed register accesses, dispatch tables and memory operations. Do not infer deployment or request additional build outputs.
+    Assess the reported C/C++ finding against the source. The reported line may be inaccurate.
+    Start from the supplied source window and investigate only this finding.
+    Trace the relevant operation through callers, definitions and guards. Inspect macros and build
+    conditions when they affect the reported behavior. Check whether the required path is feasible
+    and whether the code prevents it. Use inconclusive if a necessary condition cannot be verified.

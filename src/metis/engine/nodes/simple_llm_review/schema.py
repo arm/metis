@@ -51,8 +51,7 @@ class ReviewIssueModel(BaseModel):
     )
     cwe: str = Field(
         pattern=_CWE_PATTERN,
-        description="""The most appropriate CWE identifier in the format "CWE-<number>"
-                      '(e.g. "CWE-79"). If no suitable CWE exists, respond with "CWE-Unknown".""",
+        description='Classify the finding as "CWE-<number>" or "CWE-Unknown" when no identifier fits.',
     )
     severity: Severity = Field(
         description=f"""A qualitative rating of the risk level based on CVSS 4.0.

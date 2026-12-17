@@ -92,7 +92,7 @@ def review_system_prompt(
     custom_guidance_precedence,
     schema_prompt_section,
 ):
-    """Compose the review system prompt using the plugin configuration's report prompt."""
+    """Apply the same prompt selection for graph-based and simple review."""
     return build_review_system_prompt(
         language_prompts,
         default_prompt_key,
@@ -111,20 +111,27 @@ def build_review_system_prompt(
     custom_guidance_precedence,
     schema_prompt_section,
 ):
-    """Compose the system prompt for a review in a single place."""
-    base = (
-        f"{language_prompts[default_prompt_key]} \n "
-        f"{language_prompts['security_review_checks']} \n {report_prompt}"
-    )
-    schema_placeholder = "[[REVIEW_SCHEMA_FIELDS]]"
-
-    # Fail early here since REVIEW_SCHEMA_FIELDS are required for having a structured output
-    if schema_placeholder not in base:
-        raise ValueError(
-            "Schema prompt placeholder missing from review prompt template"
+    """Select one set of review instructions and attach the output contract once."""
+    task = (language_prompts.get(default_prompt_key) or "").strip()
+    checks = (language_prompts.get("security_review_checks") or "").strip()
+    if task and checks:
+        base = f"{task}\n{checks}"
+    else:
+        task = (
+            "Review security failures introduced or affected by FILE_CHANGES."
+            if default_prompt_key == "security_review"
+            else "Review security failures in the assigned FILE."
         )
+        base = f"{task}\n{report_prompt}"
 
+    if not schema_prompt_section.strip():
+        raise ValueError("Review schema fields are required")
+    schema_placeholder = "[[REVIEW_SCHEMA_FIELDS]]"
+    base += '\n\nReturn a JSON object with only a "reviews" key containing an array of findings.'
+    if schema_placeholder not in base:
+        base += "\nUse the following fields for each finding:\n[[REVIEW_SCHEMA_FIELDS]]"
     base = base.replace(schema_placeholder, schema_prompt_section)
+    base += '\nIf no finding is supported, return: {"reviews": []}'
 
     base = apply_custom_guidance(
         base, custom_prompt_text, custom_guidance_precedence or ""

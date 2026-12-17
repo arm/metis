@@ -86,7 +86,10 @@ The model chooses further source reads or symbol searches to follow the reported
 path and check relevant defenses. Navigation can correct an inaccurate location;
 missing source alone does not refute a finding.
 
-Language plugins can add navigation guidance. When the optional CodeGraph
+For each finding, the language or family `triage_navigation` prompt replaces
+the global triage instructions. Missing or blank guidance falls back to the
+global prompts. The source citation and decision requirements apply in both
+cases. When the optional CodeGraph
 covers the finding, the evidence pack also includes the containing function,
 its direct callers and callees, unresolved calls, and available entrypoint,
 source, and sink annotations. The same workflow runs without that section when

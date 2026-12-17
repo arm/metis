@@ -119,27 +119,43 @@ Required prompt keys:
 | `security_review_checks` | Language-specific review guidance. |
 | `snippet_security_summary` | Patch summary generation. |
 
-`prompts.triage_navigation` is optional and overrides the navigation-assisted
-triage prompt. A language YAML may use `inherits: <profile>`; the manifest's
-`prompt_profile` supplies the profile when the YAML does not name one.
+## Prompt selection
 
-C/C++ discovery may use supplied or retrieved evidence outside the review scope;
-file findings stay in the assigned unit, and patch findings concern failures
-introduced or affected by the changes. Findings should explain the mechanism,
-preconditions and security impact, check guards and counterexamples, and state
-evidence gaps; missing context does not prove a guard is absent.
-`security_review_checks` contains C-family language/build guidance instead of a
-generic vulnerability catalogue. Other languages keep their existing guidance.
-Triage uses separate prompts. Navigation needs no CodeGraph; languages without it
-use simple review.
+A language YAML may use `inherits: <profile>`. The manifest's `prompt_profile`
+supplies the profile when the YAML does not name one. Local keys override the
+inherited keys.
+
+For each file, Metis selects one set of analysis instructions.
+
+- File review uses `security_review_file` with `security_review_checks`.
+  Patch review uses `security_review` with the same checks. A standalone
+  language such as Python follows the same rule as a family such as C/C++.
+- Unmatched files use the default plugin and global review guidance. If the
+  requested task or its checks are missing or blank, the whole review instruction
+  falls back to generic guidance. A partial prompt is never combined with it.
+- Triage selects `triage_navigation` for the finding's language, when present.
+  Otherwise it uses the global triage prompts. This decision is independent
+  of review prompt selection.
+
+Shared response fields, tool contracts, source evidence, project guidance
+and optional CodeGraph evidence still apply. A template that includes
+`[[REVIEW_SCHEMA_FIELDS]]` receives the fields at that location. Otherwise
+Metis includes them with its JSON output instructions.
+
+C/C++ and RTL reviews follow concrete references outside the assigned source
+when needed. File findings stay anchored in the assigned unit. Patch findings
+must be introduced or affected by the changes. RTL review traces signals across
+instances and checks whether the sequence is feasible under the design's
+timing and parameter values. Neither family starts from a list of weaknesses.
+The `cwe` result field still classifies supported findings and accepts
+`CWE-Unknown` when no identifier fits.
 
 ## Global Config
 
-`global.yaml` has two responsibilities:
-
-- `docs.supported_extensions` controls which documentation files are indexed into
-  the docs/RAG collection. These files are not reviewed as code.
-- `general_prompts` contains shared prompt fragments used by review and triage.
+`global.yaml` defines documentation extensions, fallback review and triage
+guidance and the precedence of explicit project guidance. The configured
+documentation extensions are indexed as documentation and excluded from
+generic code review.
 
 ## Add A Built-In Language
 

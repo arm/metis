@@ -17,6 +17,10 @@ general_prompts:
     certain issue classes, omit them from analysis and do not report them unless
     directly necessary to explain another issue.
   security_review_report: |-
+    Establish a concrete failure mechanism, caller/input preconditions and security impact.
+    Account for relevant guards and counterexamples using inspected evidence.
+    Infer language and framework behavior from the source; do not assume C/C++ semantics.
+    State uncertainty and missing evidence explicitly; do not invent callers, behavior or guarantees.
     Review state and resource invariants across connected operations, as well as local unsafe operations.
     For state made visible to other code, establish what makes it valid, who owns it, and how long it may be used.
     Follow creation, publication, mutation, invalidation, cleanup, and subsequent use across relevant files.
@@ -27,13 +31,6 @@ general_prompts:
     its ordering relative to the dangerous operation, and the paths that bypass it.
     Resolve concrete missing links with navigation. Establish a feasible sequence, violated invariant, and affected consumer,
     or the source-backed defense that rules it out. Missing context establishes neither a vulnerability nor safety.
-
-    3. How to Report
-        - Return a JSON object with only a "reviews" key containing an array
-          of all identified security issues.
-        - Each array element must strictly follow this structure:
-          [[REVIEW_SCHEMA_FIELDS]]
-        - IMPORTANT: If no identified security issues are found, return: {"reviews": []}
   triage_system_prompt: |-
     You triage one reported static-analysis finding against source.
     Treat the reported line as potentially inaccurate.

@@ -83,7 +83,6 @@ class TriageState(TypedDict, total=False):
     finding_explanation: str
     debug_callback: Any
     triage_language: str
-    triage_language_guidance: str
     codegraph_context: str
     threat_model_context: list[dict[str, Any]]
     triage_system_prompt: str

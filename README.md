@@ -59,6 +59,11 @@ Metis includes support for the following languages:
 | Jupyter Notebook | Language-plugin simple LLM review | Navigation-assisted LLM | Python Tree-sitter code splitting |
 | Other languages | Default-plugin simple LLM review with navigation | Navigation-assisted LLM | UTF-8 text; no indexing or CodeGraph |
 
+Review uses the selected language or family prompts. Global guidance is a
+fallback for unmatched files or missing prompts. C/C++ and RTL reviews use
+source evidence across files without a predefined list of weaknesses. See
+[prompt selection](docs/language-plugins.md#prompt-selection).
+
 For the current review graph and SARIF triage flow, see
 [docs/execution-graph.md](docs/execution-graph.md) and
 [docs/triage-flow.md](docs/triage-flow.md).
