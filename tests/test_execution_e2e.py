@@ -150,8 +150,10 @@ import sys
 from metis.configuration import load_runtime_config
 from metis.engine import MetisEngine, ExecutionGraphError
 from metis.providers.registry import get_chat_provider
-assert metadata.version("metis-execution-e2e") == "0.0.1"
-assert str(metadata.distribution("metis-execution-e2e").locate_file("")).endswith(".whl/")
+extension = metadata.distribution("metis-execution-e2e")
+assert extension.version == "0.0.1"
+wheel = Path(str(extension.locate_file("")))
+assert wheel == Path(sys.argv[3]), (wheel, sys.argv[3])
 runtime = load_runtime_config(sys.argv[1])
 provider = get_chat_provider(runtime.pop("llm_provider_name"))(runtime.pop("llm_provider"))
 engine = MetisEngine(codebase_path=sys.argv[2], llm_provider=provider, **runtime)
@@ -166,6 +168,7 @@ def _run_engine(installation, directory, config, script, *, timeout=20):
             dedent(_ENGINE_SETUP) + dedent(script),
             str(config),
             str(directory),
+            str(installation),
         ],
         cwd=directory,
         env=extension_environment(
