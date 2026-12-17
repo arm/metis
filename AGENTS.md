@@ -17,7 +17,8 @@ built around a typed execution graph.
   layers. Preserve published imports, entry points, configuration keys, YAML
   names, ports, and types unless intentionally making a versioned breaking
   change; external callers need not appear in this repository.
-- Update the relevant README, guide, and examples in the same change whenever
+- Do not modify the repository's root `README.md` unless the user explicitly asks.
+- Update the relevant guide and examples in the same change whenever
   user-visible behavior, configuration, CLI, output formats, extension contracts,
   or supported features change. Update this router when an owner moves.
 - `MetisEngine` owns composition and lifecycle; stages own typed workflow

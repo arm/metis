@@ -159,7 +159,8 @@ class TriageClassifierService:
             return ""
         if not isinstance(prompts, dict):
             return ""
-        return str(prompts.get("triage_navigation") or "").strip()
+        guidance = prompts.get("triage_navigation")
+        return guidance if isinstance(guidance, str) else ""
 
 
 def _codegraph_context(

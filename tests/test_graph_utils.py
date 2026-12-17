@@ -1,51 +1,92 @@
 # SPDX-FileCopyrightText: Copyright 2025 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 
+import re
+
 import pytest
 
 from metis.configuration import load_plugin_config
-from metis.engine.nodes.simple_llm_review.prompt import (
-    build_review_system_prompt,
-    sanitize_review_payload,
-)
 from metis.engine.nodes.simple_llm_review.graph import _normalize_reviews
 from metis.engine.nodes.simple_llm_review.graph import review_node_llm
+from metis.engine.nodes.simple_llm_review.prompt import build_review_system_prompt
+from metis.engine.nodes.simple_llm_review.prompt import review_system_prompt
+from metis.engine.nodes.simple_llm_review.prompt import sanitize_review_payload
+from metis.engine.nodes.simple_llm_review.schema import review_schema_prompt
+from metis.plugins.registry import LanguagePluginRegistry
 
 
-def test_build_review_system_prompt_requires_placeholder():
-    language_prompts = {
-        "security_review_file": "Review intro text without placeholder.",
-        "security_review_checks": "Checklist items.",
-    }
-    schema_section = '- "issue": description'
-    with pytest.raises(ValueError):
-        build_review_system_prompt(
-            language_prompts,
-            "security_review_file",
-            report_prompt="Reporting instructions.",
-            custom_prompt_text=None,
-            custom_guidance_precedence="",
-            schema_prompt_section=schema_section,
-        )
+def test_unmatched_file_uses_packaged_guidance_without_explicit_config():
+    registry = LanguagePluginRegistry.from_config()
+    prompts = registry.get_plugin_for_path("firmware.unknown").get_prompts()
+    general = load_plugin_config()["general_prompts"]
+    assert prompts["security_review_checks"] == general["security_review_report"]
 
 
-def test_build_review_system_prompt_replaces_placeholder():
-    language_prompts = {
-        "security_review_file": "Intro",
-        "security_review_checks": "Checklist items.",
-    }
-    schema_section = '- "issue": description'
+@pytest.mark.parametrize("key", ["security_review_file", "security_review"])
+def test_packaged_review_guidance_is_exclusive_per_language(key):
+    config = load_plugin_config()
+    config["general_prompts"]["security_review_report"] = "GLOBAL REVIEW ONLY"
+    registry = LanguagePluginRegistry.from_config(config)
+    schema = review_schema_prompt()
+    for name in registry.supported_language_names():
+        prompts = registry.get_plugin(name).get_prompts()
+        system = review_system_prompt(config, prompts, key, None, "", schema)
+        assert ("GLOBAL REVIEW ONLY" in system) == (name == "default"), name
+        assert prompts[key] in system and prompts["security_review_checks"] in system
+        assert system.count(schema) == 1
+        assert _normalize_reviews(system.rsplit("return: ", 1)[1]) == []
+        if name in {"c", "cpp", "verilog", "systemverilog"}:
+            assert "navigation" in system
+            assert not re.search(r"CWE-\d+", system)
+            assert "CWE" not in prompts["snippet_security_summary"]
+        if name in {"verilog", "systemverilog"}:
+            assert "module instances" in system
+            assert "fully justified by FILE" not in system
+
+
+@pytest.mark.parametrize("placeholder", ["", " [[REVIEW_SCHEMA_FIELDS]]"])
+def test_review_uses_language_guidance_and_one_schema(placeholder):
     prompt = build_review_system_prompt(
-        language_prompts,
+        {
+            "security_review_file": "Review locally." + placeholder,
+            "security_review_checks": "Inspect guards.",
+        },
         "security_review_file",
-        report_prompt=load_plugin_config()["general_prompts"]["security_review_report"],
-        custom_prompt_text=None,
-        custom_guidance_precedence="",
-        schema_prompt_section=schema_section,
+        report_prompt="Global guidance.",
+        custom_prompt_text="Project guidance.",
+        custom_guidance_precedence="Project first.",
+        schema_prompt_section='- "issue": desc',
     )
-    assert schema_section in prompt
-    assert 'JSON object with only a "reviews" key' in prompt
-    assert _normalize_reviews(prompt.rsplit("return: ", 1)[1]) == []
+    assert "Review locally." in prompt and "Inspect guards." in prompt
+    assert "Global guidance." not in prompt
+    assert (
+        prompt.index("Project first.")
+        < prompt.index("Project guidance.")
+        < prompt.index("Review locally.")
+    )
+    assert prompt.count('- "issue": desc') == 1
+    assert "[[REVIEW_SCHEMA_FIELDS]]" not in prompt
+
+
+@pytest.mark.parametrize("key", ["security_review_file", "security_review"])
+@pytest.mark.parametrize("missing", ["task", "checks"])
+def test_incomplete_language_review_uses_only_global_guidance(key, missing):
+    prompts = {
+        key: " " if missing == "task" else "Partial task",
+        "security_review_checks": "" if missing == "checks" else "Partial checks",
+    }
+    prompt = build_review_system_prompt(
+        prompts, key, "Global guidance.", None, "", '- "issue": desc'
+    )
+    assert "Global guidance." in prompt and "Partial" not in prompt
+    assert ("FILE_CHANGES" in prompt) == (key == "security_review")
+    assert '{"reviews": []}' in prompt
+    assert prompt.count('- "issue": desc') == 1
+
+
+def test_review_rejects_missing_schema_fields():
+    with pytest.raises(ValueError, match="schema fields"):
+        build_review_system_prompt({}, "security_review_file", "Global", None, "", "")
 
 
 def test_sanitize_review_payload_fills_missing_fields():

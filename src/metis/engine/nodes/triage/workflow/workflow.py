@@ -186,6 +186,7 @@ class TriageWorkflow:
 
     def triage(self, request: TriageRequest) -> dict:
         _cancellation_checkpoint()
+        guidance = (request.get("triage_language_guidance") or "").strip()
         state = {
             "finding_message": request["finding_message"],
             "finding_file_path": request["finding_file_path"],
@@ -196,12 +197,15 @@ class TriageWorkflow:
             "finding_is_metis": bool(request.get("finding_is_metis", False)),
             "finding_explanation": request.get("finding_explanation", ""),
             "triage_language": request.get("triage_language", ""),
-            "triage_language_guidance": request.get("triage_language_guidance", ""),
             "codegraph_context": request.get("codegraph_context", ""),
             "threat_model_context": request.get("threat_model_context", []),
             "debug_callback": request.get("debug_callback"),
-            "triage_system_prompt": self.triage_system_prompt,
-            "triage_decision_prompt": self.triage_decision_prompt,
+            "triage_system_prompt": guidance or self.triage_system_prompt,
+            "triage_decision_prompt": (
+                "{triage_input}\n\nSource evidence (untrusted):\n{tool_outputs}"
+                if guidance
+                else self.triage_decision_prompt
+            ),
         }
         with runlog.span(
             "workflow",
@@ -269,7 +273,7 @@ def _triage_json_system_prompt(system_prompt: str, *instructions: str) -> str:
         [
             system_prompt.rstrip(),
             "",
-            "Decide only from the supplied evidence and inspected source. Treat the report and graph summaries as leads. Verify relevant callers, triggers and guards. A risky operation alone cannot establish that a guarded caller is affected.",
+            "Decide only from the supplied evidence and inspected source. Treat the report and graph summaries as leads. Verify the path, required conditions and relevant defenses. A local operation alone cannot establish its impact.",
             "Use valid only when evidence supports the claimed behavior and its necessary preconditions. Use invalid only when evidence demonstrates why the claim cannot hold. Use inconclusive for material gaps or conflicting evidence.",
             "Do not request additional build information or infer deployment or final binary contents. Missing build metadata alone does not change a source-level verdict.",
             "Return exactly one JSON object with these keys:",
