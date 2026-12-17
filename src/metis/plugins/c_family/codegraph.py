@@ -19,7 +19,7 @@ from metis.engine.codegraph import FunctionNode
 from metis.engine.codegraph import GlobalConstruct
 from metis.engine.codegraph import LockEvent
 from metis.engine.codegraph import SymbolReference
-from metis.engine.nodes.codegraph.progress import CODEGRAPH_PROGRESS
+from metis.engine.codegraph.provider import CODEGRAPH_PROGRESS
 from metis.engine.source.tree_sitter_nodes import _identifier_from_node
 from metis.engine.source.tree_sitter_nodes import _node_child_by_field_name
 from metis.engine.source.tree_sitter_nodes import _node_children

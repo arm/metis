@@ -23,6 +23,7 @@ from metis.engine.codegraph import CodeGraphProviderContext
 from metis.engine.codegraph import CodeGraphProviderFactory
 from metis.engine.codegraph import CodeGraphReference
 from metis.engine.codegraph import CodeGraphResult
+from metis.engine.codegraph.provider import CODEGRAPH_PROGRESS
 from metis.engine.concurrency import _cancellation_checkpoint
 from metis.engine.concurrency import _validate_worker_limit
 from metis.engine.source.profile import ProfileFiles
@@ -31,13 +32,12 @@ from metis.version import __version__ as METIS_VERSION
 from .annotations import CodeGraphConfiguration
 from .annotations import annotate_graph
 from .progress import CODEGRAPH_DONE
-from .progress import CODEGRAPH_PROGRESS
 from .progress import CODEGRAPH_REUSED
 from .progress import CODEGRAPH_START
+from .provider import build_provider_graph
 from .provider import normalize_provider_name
 from .semantics import CodeGraphSemanticsCatalog
 from .store import SQLiteCodeGraphStore
-from .store import _DIAGNOSTIC
 
 if TYPE_CHECKING:
     from metis.engine.execution.contracts import NodeJobs
@@ -266,24 +266,19 @@ class CodeGraphService:
                     translated["provider"] = provider_name
                 progress_callback(translated)
 
-            provider_error: RuntimeError | None = None
             try:
                 provider = self._provider(provider_name)
-            except ValueError:
-                raise
             except RuntimeError as exc:
-                provider = None
-                provider_error = exc
-            if provider is None:
-                fail_requested(requested_files, str(provider_error), log=False)
+                fail_requested(requested_files, str(exc), log=False)
                 continue
             try:
                 with self._provider_lock(provider_name):
-                    result = self._build_provider_graph(
+                    result = build_provider_graph(
                         provider_name,
                         provider,
                         requested_files,
                         report_provider_progress,
+                        codebase_path=self._config.codebase_path,
                     )
                 graph.merge(result.graph)
             except (RuntimeError, ValueError) as exc:
@@ -478,80 +473,6 @@ class CodeGraphService:
     def _provider_lock(self, provider_name: str) -> threading.Lock:
         with self._lock:
             return self._provider_locks.setdefault(provider_name, threading.Lock())
-
-    def _build_provider_graph(
-        self,
-        provider_name: str,
-        provider: CodeGraphProvider,
-        requested_files: tuple[str, ...],
-        progress_callback: Callable[[dict[str, object]], None],
-    ) -> CodeGraphResult:
-        try:
-            result = provider.build_graph(
-                codebase_path=self._config.codebase_path,
-                files=requested_files,
-                progress_callback=progress_callback,
-            )
-        except CancelledError:
-            raise
-        except Exception as exc:
-            raise RuntimeError(
-                f"CodeGraph provider {provider_name!r} failed: {exc}"
-            ) from exc
-        if (
-            not isinstance(result, CodeGraphResult)
-            or not isinstance(result.graph, CodeGraph)
-            or not isinstance(result.processed_files, tuple)
-            or not all(isinstance(path, str) for path in result.processed_files)
-            or not isinstance(result.diagnostics, tuple)
-            or not isinstance(result.failed_files, tuple)
-            or not all(isinstance(path, str) for path in result.failed_files)
-        ):
-            raise RuntimeError(
-                f"CodeGraph provider {provider_name!r} returned an invalid result"
-            )
-        for diagnostic in result.diagnostics:
-            if not isinstance(diagnostic, CodeGraphDiagnostic):
-                raise RuntimeError(
-                    f"CodeGraph provider {provider_name!r} returned an invalid diagnostic"
-                )
-            try:
-                # Existing dataclass instances skip field checks; validate the stored shape.
-                _DIAGNOSTIC.validate_json(
-                    _DIAGNOSTIC.dump_json(diagnostic, warnings="error"), strict=True
-                )
-            except ValueError as exc:
-                raise RuntimeError(
-                    f"CodeGraph provider {provider_name!r} returned an invalid diagnostic: {exc}"
-                ) from exc
-        errors = [
-            diagnostic
-            for diagnostic in result.diagnostics
-            if diagnostic.severity == "error"
-        ]
-        processed = set(result.processed_files)
-        failed = set(result.failed_files)
-        requested = set(requested_files)
-        if processed & failed or processed | failed != requested:
-            raise RuntimeError(
-                f"CodeGraph provider {provider_name!r} returned invalid file coverage"
-            )
-        error_files = {diagnostic.file_path for diagnostic in errors}
-        if error_files != failed:
-            raise RuntimeError(
-                f"CodeGraph provider {provider_name!r} returned invalid failure "
-                "diagnostics"
-            )
-        try:
-            result.graph.validate_for_files(
-                result.processed_files,
-                codebase_path=self._config.codebase_path,
-            )
-        except ValueError as exc:
-            raise RuntimeError(
-                f"CodeGraph provider {provider_name!r} returned an invalid graph: {exc}"
-            ) from exc
-        return result
 
 
 def _replay_diagnostics(

@@ -9,11 +9,16 @@ from typing import Literal
 from typing import Protocol
 from typing import TYPE_CHECKING
 
+from pydantic import TypeAdapter
+
 from .models import CodeGraph
 
 if TYPE_CHECKING:
     from metis.engine.execution.contracts import NodeJobs
     from metis.engine.source.profile import ProfileFiles
+
+
+CODEGRAPH_PROGRESS = "codegraph_progress"
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +46,9 @@ class CodeGraphDiagnostic:
             and self.end_byte < self.start_byte
         ):
             raise ValueError("Diagnostic byte span end precedes its start")
+
+
+DIAGNOSTIC_ADAPTER = TypeAdapter(CodeGraphDiagnostic)
 
 
 @dataclass(frozen=True, slots=True)

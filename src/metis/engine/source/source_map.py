@@ -7,8 +7,11 @@ import bisect
 import os
 import re
 import threading
-from collections import OrderedDict, defaultdict
+from collections import Counter
+from collections import OrderedDict
+from collections import deque
 from functools import cached_property
+from itertools import dropwhile
 from typing import Any
 
 from metis.utils import source_lines
@@ -403,11 +406,8 @@ class SourceMap:
         if not snippet or not self.lines:
             return None
 
-        snippet_lines = [ln.rstrip() for ln in source_lines(snippet)]
-        while snippet_lines and not snippet_lines[0].strip():
-            snippet_lines.pop(0)
-        while snippet_lines and not snippet_lines[-1].strip():
-            snippet_lines.pop()
+        lines = (line.rstrip() for line in source_lines(snippet.rstrip()))
+        snippet_lines = list(dropwhile(lambda line: not line, lines))
         if not snippet_lines:
             return None
 
@@ -445,11 +445,13 @@ class SourceMap:
             )
 
         spans = [(start_line, end_line)]
-        pos = second
-        while pos != -1:
+        # All occurrences on a line give the same span, hint and symbol.
+        while start_line < len(line_starts):
+            pos = haystack.find(needle, line_starts[start_line])
+            if pos == -1:
+                break
             start_line = bisect.bisect_right(line_starts, pos)
             spans.append((start_line, start_line + len(snippet_lines) - 1))
-            pos = haystack.find(needle, pos + 1)
         chosen = self._disambiguate(spans, hint, context_text)
         return self.anchor_for_lines(
             chosen[0], chosen[1], confidence=CONFIDENCE_DISAMBIGUATED
@@ -479,42 +481,37 @@ class SourceMap:
     def _resolve_fuzzy(
         self, snippet_lines: list[str], hint: range | None
     ) -> CodeAnchor | None:
-        wanted: list[str] = []
-        for ln in snippet_lines:
-            n = _norm_line(ln)
-            if len(n) >= _TRIVIAL_LINE_MIN_LEN and n not in {"{", "}", "};"}:
-                wanted.append(n)
+        # Weight repeated snippet lines without expanding every pair of matches.
+        wanted = Counter(
+            line
+            for line in map(_norm_line, snippet_lines)
+            if len(line) >= _TRIVIAL_LINE_MIN_LEN
+        )
         if not wanted:
             return None
 
-        index: dict[str, list[int]] = defaultdict(list)
-        for i, ln in enumerate(self.lines, start=1):
-            index[_norm_line(ln)].append(i)
-
-        hits: list[int] = []
-        for w in wanted:
-            hits.extend(index.get(w, ()))
-        if not hits:
-            return None
-        hits.sort()
-
         window = max(len(snippet_lines), 3)
-        best_start, best_count = hits[0], 1
-        j = 0
-        for i, h in enumerate(hits):
-            while hits[j] < h - window:
-                j += 1
-            count = i - j + 1
-            in_hint = hint is not None and h in hint
-            best_in_hint = hint is not None and best_start in hint
+        hits: deque[tuple[int, int]] = deque()
+        count = best_count = best_start = best_end = 0
+        for end, line in enumerate(self.lines, start=1):
+            weight = wanted[_norm_line(line)]
+            if not weight:
+                continue
+            hits.append((end, weight))
+            count += weight
+            while hits[0][0] < end - window:
+                count -= hits.popleft()[1]
             if count > best_count or (
-                count == best_count and in_hint and not best_in_hint
+                count == best_count
+                and hint is not None
+                and end in hint
+                and best_start not in hint
             ):
-                best_start, best_count = hits[j], count
+                best_start, best_end, best_count = hits[0][0], end, count
 
-        cluster = [h for h in hits if best_start <= h <= best_start + window]
-        sl, el = min(cluster), max(cluster)
-        return self.anchor_for_lines(sl, el, confidence=CONFIDENCE_FUZZY)
+        if not best_count:
+            return None
+        return self.anchor_for_lines(best_start, best_end, confidence=CONFIDENCE_FUZZY)
 
     def enclosing_symbol(self, line: int) -> str | None:
         for start, end, name in self._function_spans():

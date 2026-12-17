@@ -1,11 +1,16 @@
 # SPDX-FileCopyrightText: Copyright 2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 
+from types import SimpleNamespace
+
+import pytest
 from langchain_core.documents import Document
 from langchain_core.runnables import RunnableLambda
 
 from metis.vector_store.retrievers import ChromaCollectionRetriever
+from metis.vector_store.retrievers import LlamaIndexNodeRetriever
 from metis.vector_store.retrievers import QueryAnswerRetriever
+from metis.vector_store.retrievers import retrieve_documents
 
 
 class _FakeProvider:
@@ -77,3 +82,40 @@ def test_chroma_collection_retriever_queries_collection_with_embedding():
         "n_results": 3,
         "include": ["documents", "metadatas"],
     }
+
+
+def test_chroma_keeps_unpaired_documents_and_metadata():
+    metadata = {"_node_content": '{"text_resource": {"text": "from metadata"}}'}
+    result = {"documents": ["one", "two"], "metadatas": [{}]}
+    retriever = ChromaCollectionRetriever(
+        SimpleNamespace(query=lambda **kwargs: result),
+        SimpleNamespace(embed_query=lambda query: (1.0,)),
+        k=2,
+    )
+    assert retriever.invoke("lookup") == [
+        Document(page_content="one"),
+        Document(page_content="two"),
+    ]
+    result.update(documents=None, metadatas=[[{}, metadata]])
+    assert retriever.invoke("lookup") == [
+        Document(page_content="from metadata", metadata=metadata)
+    ]
+
+
+def test_retriever_dispatch_preserves_priority_and_node_metadata():
+    node = SimpleNamespace(text="found", metadata={"file": "file.c"})
+    backend = SimpleNamespace(retrieve=lambda query: [SimpleNamespace(node=node)])
+    assert retrieve_documents(backend, "query")[0].node is node
+    retriever = LlamaIndexNodeRetriever(backend)
+    expected = [Document(page_content="found", metadata=node.metadata)]
+    assert retriever.invoke("query") == expected
+    backend.invoke = lambda query: expected
+    assert retrieve_documents(backend, "query") == expected
+    backend.get_relevant_documents = lambda query: []
+    assert retrieve_documents(backend, "query") == []
+
+
+def test_missing_embedding_method_fails_before_query():
+    retriever = ChromaCollectionRetriever(None, object(), k=1)
+    with pytest.raises(TypeError, match="query embeddings"):
+        retriever.invoke("lookup")

@@ -113,8 +113,7 @@ def _graph(
         SimpleNamespace(
             codebase_path=str(root),
             language_registry=LanguagePluginRegistry.from_config(),
-        ),
-        SimpleNamespace(),
+        )
     )
     repository.get_code_files = lambda **_kwargs: [str(path) for path in files]
     if artifact is not None:
@@ -1239,8 +1238,7 @@ def test_navigation_factory_tracks_late_profile_install_and_rejects_drift(
         SimpleNamespace(
             codebase_path=str(tmp_path),
             language_registry=LanguagePluginRegistry.from_config(),
-        ),
-        SimpleNamespace(),
+        )
     )
     registration = next(
         r
@@ -1310,8 +1308,7 @@ def test_release_navigation_only_exposes_profiled_files(tmp_path, node_jobs, nat
             metisignore_file=None,
             review_code_include_paths=[],
             review_code_exclude_paths=[],
-        ),
-        SimpleNamespace(),
+        )
     )
     nav = NavigationCapability(
         codebase_path=str(tmp_path),

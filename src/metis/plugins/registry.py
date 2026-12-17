@@ -7,6 +7,7 @@ import fnmatch
 import importlib
 import inspect
 import logging
+import os
 from collections.abc import Iterable, Mapping
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, field, fields
@@ -294,6 +295,8 @@ class LanguagePluginRegistry:
     ):
         self._plugin_config = dict(plugin_config or {})
         self._handles: dict[str, LanguagePluginHandle] = {}
+        self._extensions: dict[str, list[LanguagePluginManifest]] = {}
+        self._patterns: list[tuple[str, LanguagePluginManifest]] = []
         self._logged_manifest_matches: set[str] = set()
         self._log_lock = RLock()
         for item in manifests:
@@ -308,6 +311,10 @@ class LanguagePluginRegistry:
                 manifest,
                 plugin_config=self._plugin_config,
             )
+            for extension in manifest.extensions:
+                self._extensions.setdefault(extension, []).append(manifest)
+            for pattern in manifest.filename_patterns:
+                self._patterns.append((pattern, manifest))
 
     def _log_manifest_match(self, manifest: LanguagePluginManifest, path: str) -> None:
         if not logger.isEnabledFor(logging.DEBUG):
@@ -346,19 +353,21 @@ class LanguagePluginRegistry:
         )
         return self._handles[manifest.name] if manifest is not None else None
 
-    def _manifests(self) -> list[LanguagePluginManifest]:
-        return [handle.manifest for handle in self._handles.values()]
-
     def supported_language_names(self) -> list[str]:
-        return sorted(manifest.name for manifest in self._manifests())
+        return sorted(self._handles)
 
     def supported_code_extensions(self) -> list[str]:
-        extensions = {
-            extension
-            for manifest in self._manifests()
-            for extension in manifest.extensions
-        }
-        return sorted(extensions)
+        return sorted(self._extensions)
+
+    def supports_extension(self, extension: str) -> bool:
+        return extension.lower() in self._extensions
+
+    def has_file_role(self, path: str, role: str) -> bool:
+        manifest = self.get_manifest_for_path(path)
+        if manifest is None:
+            return False
+        extension = os.path.splitext(path)[1].lower()
+        return extension in getattr(manifest, f"{role}_extensions", ())
 
     def get_manifest(self, name: str) -> LanguagePluginManifest | None:
         handle = self._handle_for_name(name)
@@ -370,12 +379,10 @@ class LanguagePluginRegistry:
         self, extension: str
     ) -> LanguagePluginManifest | None:
         ext = str(extension or "").lower()
-        if not ext:
+        matches = self._extensions.get(ext)
+        if not matches:
             return None
-        matches = [
-            manifest for manifest in self._manifests() if ext in manifest.extensions
-        ]
-        return _select_manifest(matches)
+        return matches[0] if len(matches) == 1 else _select_manifest(matches)
 
     def get_manifest_for_path(self, path: str) -> LanguagePluginManifest | None:
         path_text = str(path or "")
@@ -386,13 +393,11 @@ class LanguagePluginRegistry:
         manifest = self.get_manifest_for_extension(extension)
         if manifest is not None:
             return manifest
-        matches = [
+        manifest = _select_manifest(
             manifest
-            for manifest in self._manifests()
-            for pattern in manifest.filename_patterns
+            for pattern, manifest in self._patterns
             if _matches_suffix_pattern(name, pattern)
-        ]
-        manifest = _select_manifest(matches)
+        )
         if manifest is not None:
             return manifest
         docs_extensions = self._plugin_config.get("docs", {}).get(

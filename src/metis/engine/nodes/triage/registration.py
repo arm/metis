@@ -10,8 +10,6 @@ from typing import cast
 from typing import TYPE_CHECKING
 
 from metis.engine.codegraph import CodeGraphReference
-from metis.engine.codegraph import FunctionNode
-from metis.engine.codegraph.queries import _build_reverse_edges
 from metis.engine.execution.contracts import CapabilityRequirement
 from metis.engine.execution.contracts import EmptyNodeConfiguration
 from metis.engine.execution.contracts import NodeInvocation
@@ -39,30 +37,18 @@ def create_node(classifier_service: TriageClassifierService) -> NodeRegistration
             invocation.context.capabilities["navigation"],
         )
         reference = cast(CodeGraphReference | None, invocation.inputs["codegraph"])
-        codegraph = (
-            invocation.context.codegraphs.load(reference)
-            if reference is not None
-            else None
-        )
         run = cast(TriageRun, invocation.inputs["request"])
         stream = invocation.context.output
         store = stream.triage if stream is not None else None
         include_triaged = stream.include_triaged if stream is not None else False
-        remaining = (
-            store.count(include_triaged=include_triaged)
-            if store is not None
-            else len(run.remaining)
-        )
-        codegraph_file_nodes: dict[str, list[FunctionNode]] | None = None
-        codegraph_callers: dict[str, tuple[str, ...]] | None = None
-        if codegraph is not None and remaining:
-            codegraph_file_nodes = {}
-            for node in codegraph.nodes.values():
-                codegraph_file_nodes.setdefault(node.file_path, []).append(node)
-            codegraph_callers = {
-                name: tuple(dict.fromkeys(callers))
-                for name, callers in _build_reverse_edges(codegraph, str).items()
-            }
+        remaining = run.total if store is not None else len(run.remaining)
+        codegraph_context = None
+        if reference is not None:
+            graph = invocation.context.codegraphs.load(reference)
+            if remaining:
+                codegraph_context = classifier_service.prepare_codegraph(
+                    graph, reference.failed_files
+                )
         options: dict[str, Any] = {
             "jobs": invocation.context.jobs,
             "classifier": partial(
@@ -70,16 +56,11 @@ def create_node(classifier_service: TriageClassifierService) -> NodeRegistration
                 navigation=navigation,
                 profiled=invocation.context.repository.profiled_source_fingerprint
                 is not None,
-                codegraph=codegraph if remaining else None,
-                unavailable_files=(
-                    reference.failed_files if reference is not None else ()
-                ),
+                codegraph_context=codegraph_context,
                 model=invocation.context.runtime.model,
                 model_tool_max_rounds=(
                     invocation.context.runtime.model_tool_max_rounds
                 ),
-                codegraph_file_nodes=codegraph_file_nodes,
-                codegraph_callers=codegraph_callers,
             ),
             "memory_service": memory,
             "progress_callback": invocation.context.callbacks.progress,
@@ -95,11 +76,7 @@ def create_node(classifier_service: TriageClassifierService) -> NodeRegistration
                 include_triaged=include_triaged,
                 **options,
             )
-            triaged = replace(
-                run,
-                total=remaining,
-                processed=processed,
-            )
+            triaged = replace(run, processed=processed)
         return NodeResult({"run": triaged})
 
     return NodeRegistration(

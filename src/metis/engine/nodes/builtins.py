@@ -39,7 +39,6 @@ if TYPE_CHECKING:
 @dataclass(frozen=True, slots=True)
 class BuiltinExecution:
     execution: ExecutionGraphService
-    triage_service: TriageService | None
     triage_classifier: TriageClassifierService | None
 
 
@@ -159,7 +158,7 @@ def build_builtin_execution(
             except BaseException as cleanup_error:
                 exc.add_note(f"Triage classifier cleanup also failed: {cleanup_error}")
         raise
-    return BuiltinExecution(execution, triage_service, triage_classifier)
+    return BuiltinExecution(execution, triage_classifier)
 
 
 def streaming_stages(stages, target=None):

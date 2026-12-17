@@ -5,19 +5,23 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
+from collections.abc import Generator
+from collections.abc import Iterator
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 import unidiff
 from llama_index.core import SimpleDirectoryReader
+from llama_index.core.node_parser import SentenceSplitter
 from llama_index.core.readers.base import BaseReader
 from llama_index.core.schema import Document
 
 from metis.engine.diff_utils import extract_content_from_diff
-from metis.engine.helpers import prepare_nodes_iter
+from metis.engine.helpers import annotate_chunk_anchors
 from metis.engine.repository import EngineRepository
 from metis.engine.runtime import EngineConfig
 from metis.engine.runtime import EngineState
@@ -61,6 +65,7 @@ class IndexingService:
         self._config = config
         self._state = state
         self._repository = repository
+        self._code_splitters: dict[str, Any] = {}
         self._get_embedding_models = get_embedding_models
         self._clear_retriever_cache = clear_retriever_cache
         # Share publication/mutation ordering, including same-thread callbacks.
@@ -247,7 +252,6 @@ class IndexingService:
             f"Loaded {len(documents)} documents from {self._config.codebase_path}"
         )
 
-        doc_splitter = self._repository.get_doc_splitter()
         base_path = os.path.abspath(self._config.codebase_path)
         parent_dir = os.path.dirname(base_path)
         code_docs = []
@@ -266,15 +270,64 @@ class IndexingService:
             elif language_name is not None:
                 code_docs.append(doc)
 
-        nodes_code, nodes_docs = yield from prepare_nodes_iter(
-            code_docs,
-            doc_docs,
-            self._repository.get_plugin_for_path,
-            self._repository.get_splitter_cached,
-            doc_splitter,
+        self._state.pending_nodes = yield from self._prepare_nodes_iter(
+            code_docs, doc_docs
         )
 
-        self._state.pending_nodes = (nodes_code, nodes_docs)
+    def _code_splitter(self, plugin):
+        name = plugin.get_name()
+        if name not in self._code_splitters:
+            self._code_splitters[name] = plugin.get_splitter()
+        return self._code_splitters[name]
+
+    @cached_property
+    def _doc_splitter(self) -> SentenceSplitter:
+        return SentenceSplitter(
+            chunk_size=self._config.doc_chunk_size,
+            chunk_overlap=self._config.doc_chunk_overlap,
+        )
+
+    def _prepare_nodes_iter(
+        self, code_docs: list[Document], doc_docs: list[Document]
+    ) -> Generator[None, None, tuple[list[Any], list[Any]]]:
+        nodes_code = []
+        nodes_docs = []
+        for doc in code_docs:
+            file_path = doc.metadata.get("file_path") or doc.id_
+            plugin = self._repository.get_plugin_for_path(file_path)
+            if plugin:
+                try:
+                    splitter = self._code_splitter(plugin)
+                    parsed_nodes = splitter.get_nodes_from_documents([doc])
+                    annotate_chunk_anchors(doc, parsed_nodes)
+                    nodes_code.extend(parsed_nodes)
+                except CancelledError:
+                    raise
+                except Exception as exc:
+                    name = (
+                        plugin.get_name() if hasattr(plugin, "get_name") else "unknown"
+                    )
+                    logger.warning(
+                        "Could not parse code with language %s for file %s (ext %s): %s",
+                        name,
+                        doc.id_,
+                        os.path.splitext(file_path)[1].lower(),
+                        exc,
+                    )
+            yield None
+
+        if doc_docs:
+            doc_splitter = self._doc_splitter
+            for doc in doc_docs:
+                try:
+                    nodes_docs.extend(doc_splitter.get_nodes_from_documents([doc]))
+                except CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Could not parse docs for file %s: %s", doc.id_, exc)
+                yield None
+
+        return nodes_code, nodes_docs
 
     def index_prepare_nodes(self):
         for _ in self.index_prepare_nodes_iter():
@@ -323,8 +376,8 @@ class IndexingService:
                 **self._config.usage_runtime.hooks.embed_model_kwargs(),
             )
 
-            doc_splitter = self._repository.get_doc_splitter()
-
+            # Finish splitter setup before a patch can delete an existing entry.
+            doc_splitter = self._doc_splitter
             for diff_file in patch_set:
                 if diff_file.is_binary_file:
                     continue
@@ -356,7 +409,7 @@ class IndexingService:
                             plugin = self._repository.get_plugin_for_path(doc_id)
                             if not plugin:
                                 continue
-                            splitter = self._repository.get_splitter_cached(plugin)
+                            splitter = self._code_splitter(plugin)
                             try:
                                 nodes = splitter.get_nodes_from_documents([doc])
                             except CancelledError:

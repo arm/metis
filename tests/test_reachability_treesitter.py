@@ -4,7 +4,6 @@
 from concurrent.futures import CancelledError
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from functools import partial
 from multiprocessing import get_context
 import os
 from pathlib import Path
@@ -34,16 +33,11 @@ from metis.engine.concurrency import JobScheduler
 from metis.engine.nodes.codegraph import CodeGraphConfiguration
 from metis.engine.nodes.codegraph import CodeGraphSemanticsCatalog
 from metis.engine.nodes.codegraph import CodeGraphService
+from metis.engine.nodes.codegraph.store import _graph_records
 from metis.engine.nodes.reachability import VulnerabilityFinding
-from metis.engine.nodes.reachability.finding_paths import FindingPathAnnotator
-from metis.engine.nodes.reachability.finding_preparer import (
-    annotate_findings_with_source_paths,
-)
+from metis.engine.nodes.reachability.finding_preparer import findings_for_files
 from metis.engine.nodes.reachability.finding_preparer import prepare_findings
-from metis.engine.nodes.reachability.graph_utils import _build_reverse_edges
 from metis.engine.nodes.reachability.graph_utils import _copy_graph_nodes
-from metis.engine.nodes.reachability.graph_utils import _node_sort_key
-from metis.engine.nodes.reachability.graph_utils import graph_fingerprint
 from metis.engine.nodes.reachability.options import ReachabilityReviewOptions
 from metis.engine.nodes.reachability.service import ReachabilityService
 from metis.engine.nodes.reachability.state import ParameterSubject
@@ -1364,7 +1358,13 @@ def test_c_codegraph_derives_conditional_nonnull_return_contracts(
     assert not contracts["contracts.c::mutated_after_check"].normal_return_transfers
 
 
-def test_semantic_relationships_affect_cache_keys_and_scoped_copies():
+def _stored_records(graph):
+    return tuple(
+        _graph_records(graph, processed_files=(), failed_files=(), diagnostics=())
+    )
+
+
+def test_semantic_relationships_affect_stored_records_and_scoped_copies():
     target = _fn("src/target.c::target", 2)
     caller = _fn("src/caller.c::caller", 1, calls=["target"])
     caller.call_sites = [
@@ -1404,7 +1404,7 @@ def test_semantic_relationships_affect_cache_keys_and_scoped_copies():
 
     focus = _copy_graph_nodes(graph, {caller.unique_name})
 
-    assert graph_fingerprint(graph) != graph_fingerprint(without_semantics)
+    assert _stored_records(graph) != _stored_records(without_semantics)
     assert focus.nodes[caller.unique_name].assignments == caller.assignments
     focus.nodes[caller.unique_name].assignments.clear()
     assert len(graph.nodes[caller.unique_name].assignments) == 1
@@ -1758,7 +1758,7 @@ def test_codegraph_progress_summarizes_errors_without_losing_diagnostics(
     assert reference.diagnostics == diagnostics
 
 
-def test_structured_relationships_affect_cache_keys_and_scoped_copies():
+def test_structured_relationships_affect_stored_records_and_scoped_copies():
     target = _fn("src/target.c::target", 2)
     caller = _fn("src/caller.c::caller", 1, calls=["target"])
     caller.call_sites = [
@@ -1769,6 +1769,7 @@ def test_structured_relationships_affect_cache_keys_and_scoped_copies():
             start_byte=10,
             end_byte=18,
             target_ids=(target.unique_name,),
+            targets_complete=True,
         )
     ]
     caller.references = [
@@ -1804,8 +1805,10 @@ def test_structured_relationships_affect_cache_keys_and_scoped_copies():
 
     focus = _copy_graph_nodes(graph, {caller.unique_name})
 
-    assert graph_fingerprint(graph) != graph_fingerprint(without_references)
+    assert _stored_records(graph) != _stored_records(without_references)
     assert focus.nodes[caller.unique_name].call_sites[0].target_ids == ()
+    assert not focus.nodes[caller.unique_name].call_sites[0].targets_complete
+    assert caller.call_sites[0].targets_complete
     assert focus.nodes[caller.unique_name].references[0].target_ids == ()
     assert focus.globals["src/caller.c::callbacks"].references[0].target_ids == ()
     focus.nodes[caller.unique_name].call_sites.clear()
@@ -1999,6 +2002,30 @@ def test_scoped_review_preserves_context_but_schedules_only_selected_files(files
     ]
 
 
+@pytest.mark.parametrize(
+    "files,expected",
+    [
+        ([], ("codegraph.scope_empty",)),
+        (["missing.c"], ("codegraph.target_missing:missing.c",)),
+    ],
+)
+def test_empty_review_scope_skips_discovery(tmp_path, files, expected):
+    service = ReachabilityService(
+        SimpleNamespace(codebase_path=str(tmp_path)), Mock(), Mock(), None
+    )
+    service._frontier_reviewer = Mock()
+
+    result = service.analyze_codebase(
+        jobs=Mock(),
+        options=ReachabilityReviewOptions(),
+        codegraph=_graph(_fn("other.c::other", 1)),
+        files=files,
+    )
+
+    assert result.codegraph_failures == expected
+    service._frontier_reviewer.review.assert_not_called()
+
+
 def test_file_review_preserves_full_focus_but_schedules_only_target_nodes():
     graph = _graph(
         _fn(
@@ -2014,7 +2041,6 @@ def test_file_review_preserves_full_focus_but_schedules_only_target_nodes():
     )
     service = object.__new__(ReachabilityService)
     service._normalize_target_file = lambda file_path: (file_path, file_path)
-    service._review_options = lambda options: options
     frontier_reviewer = Mock()
     frontier_reviewer.review.return_value = SimpleNamespace(
         findings=(),
@@ -2060,7 +2086,6 @@ def test_file_review_preserves_full_focus_but_schedules_only_target_nodes():
 def test_file_review_reports_missing_codegraph_coverage(graph, expected_code):
     service = object.__new__(ReachabilityService)
     service._normalize_target_file = lambda file_path: (file_path, file_path)
-    service._review_options = lambda options: options
     service._frontier_reviewer = Mock()
     diagnostics = []
 
@@ -2132,6 +2157,20 @@ def test_c_family_ast_helpers_handle_deep_trees_without_recursion():
     assert calls[0].symbol == "deep_call"
 
 
+def test_scoped_findings_match_files_nodes_and_unresolved_qualified_paths():
+    graph = _graph(FunctionNode("helper-id", "src/context.c", "helper", 3))
+    outside = _finding("type", "src/other.c::entry", 1, "issue", "cause")
+    direct = replace(outside, sink_file=r"src\target.c")
+    through_node = replace(outside, path=["helper-id"])
+    through_id = replace(outside, path=["src/a::b.c::ns::unknown"])
+    similar = replace(outside, path=["src/target.cpp::unknown"])
+    files = {"src/target.c", "src/context.c", "src/a::b.c"}
+
+    assert findings_for_files(
+        [outside, direct, through_node, through_id, similar], files, graph
+    ) == [direct, through_node, through_id]
+
+
 @pytest.mark.parametrize("external", [False, True])
 def test_finding_path_annotator(external):
     graph = _graph(
@@ -2152,11 +2191,7 @@ def test_finding_path_annotator(external):
         "finding",
     )
 
-    [annotated] = FindingPathAnnotator(
-        graph,
-        "src/review.c",
-        reverse_edges=_build_reverse_edges(graph, partial(_node_sort_key, graph)),
-    ).annotate([finding])
+    [annotated] = prepare_findings([finding], graph, target_file="src/review.c")
 
     if external:
         assert annotated is finding
@@ -2188,7 +2223,7 @@ def test_finding_annotation_bounds_many_file_graph_work_and_refreshes(connected)
         for node in targets
     ]
 
-    annotated = annotate_findings_with_source_paths(findings, graph)
+    annotated = prepare_findings(findings, graph)
 
     expected = [
         replace(
@@ -2209,7 +2244,7 @@ def test_finding_annotation_bounds_many_file_graph_work_and_refreshes(connected)
 
     if connected:
         root.resolved_calls.clear()
-        refreshed = annotate_findings_with_source_paths(findings, graph)
+        refreshed = prepare_findings(findings, graph)
         assert refreshed == findings
         assert all(actual is original for actual, original in zip(refreshed, findings))
         assert nodes.node_visits <= 2 * len(nodes)
@@ -2261,7 +2296,11 @@ def test_prepare_findings_skips_graph_work_without_usable_candidates():
 
     assert prepare_findings([], graph) == []
     assert prepare_findings([], graph, target_file="src/target.c") == []
-    [unchanged] = annotate_findings_with_source_paths([unlocated], graph)
+    [unchanged] = prepare_findings([unlocated], graph)
+    located = _finding(
+        "integer_overflow", "src/target.c::target", 2, "overflow", "size"
+    )
+    assert prepare_findings([located], graph, max_path_length=1) == [located]
 
     assert unchanged is unlocated
     assert nodes.node_visits == 0
@@ -2330,7 +2369,7 @@ def test_finding_annotation_handles_source_and_missing_targets_at_depth_one():
     for finding in findings:
         finding.path = []
 
-    annotated = annotate_findings_with_source_paths(findings, graph, max_path_length=1)
+    annotated = prepare_findings(findings, graph, max_path_length=1)
 
     assert annotated[0] == replace(findings[0], path=["src/source.c::source"])
     assert annotated[1] is findings[1]
@@ -2358,7 +2397,7 @@ def test_finding_annotation_preserves_equal_or_longer_existing_path(existing_pat
         path=existing_path,
     )
 
-    [annotated] = annotate_findings_with_source_paths([finding], graph)
+    [annotated] = prepare_findings([finding], graph)
 
     assert annotated is finding
     assert annotated.path == existing_path
@@ -2407,7 +2446,10 @@ def test_parallel_parser_preserves_serial_facts_and_profiled_bytes(tmp_path, wor
     assert result.failed_files == serial.failed_files == ()
     assert result.processed_files == serial.processed_files
     assert result.diagnostics == serial.diagnostics
-    assert graph_fingerprint(result.graph) == graph_fingerprint(serial.graph)
+    assert result.graph.nodes == serial.graph.nodes
+    assert result.graph.globals == serial.graph.globals
+    assert result.graph.public_declarations == serial.graph.public_declarations
+    assert result.graph.name_index == serial.graph.name_index
     assert result.graph.nodes["a/entry.c::entry"].resolved_calls == [
         "b/target.c::target"
     ]

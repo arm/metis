@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import logging
-import os
 from concurrent.futures import CancelledError
 
 from langchain_core.output_parsers import StrOutputParser
@@ -80,51 +79,6 @@ def summarize_changes(
     except Exception as e:
         logger.error(f"Error summarizing changes for {file_path}: {e}")
         return ""
-
-
-def prepare_nodes_iter(
-    code_docs,
-    doc_docs,
-    get_plugin_for_path,
-    get_splitter_cached,
-    doc_splitter,
-):
-    """
-    Generator that prepares nodes for code and docs
-    """
-    nodes_code = []
-    nodes_docs = []
-
-    for d in code_docs:
-        file_path = d.metadata.get("file_path") or d.id_
-        ext = os.path.splitext(file_path)[1].lower()
-        plugin = get_plugin_for_path(file_path)
-        if plugin:
-            try:
-                splitter = get_splitter_cached(plugin)
-                parsed_nodes = splitter.get_nodes_from_documents([d])
-                annotate_chunk_anchors(d, parsed_nodes)
-                nodes_code.extend(parsed_nodes)
-            except CancelledError:
-                raise
-            except Exception as e:
-                name = plugin.get_name() if hasattr(plugin, "get_name") else "unknown"
-                logger.warning(
-                    f"Could not parse code with language {name} for file {d.id_} (ext {ext}): {e}"
-                )
-        # yield regardless of success
-        yield None
-
-    for d in doc_docs:
-        try:
-            nodes_docs.extend(doc_splitter.get_nodes_from_documents([d]))
-        except CancelledError:
-            raise
-        except Exception as e:
-            logger.warning(f"Could not parse docs for file {d.id_}: {e}")
-        yield None
-
-    return nodes_code, nodes_docs
 
 
 def emit_progress(callback, event, **payload):

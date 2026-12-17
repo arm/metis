@@ -7,7 +7,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from typing import Any
 
-from metis.engine.nodes.codegraph.annotations import normalize_sink_type
+from metis.engine.codegraph.semantics import normalize_sink_type
 from metis.engine.nodes.reachability import VulnerabilityFinding
 from metis.severity import SEVERITY_PRIORITY
 from metis.utils import safe_int

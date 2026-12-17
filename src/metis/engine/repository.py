@@ -13,28 +13,18 @@ from threading import Lock
 from typing import TYPE_CHECKING
 
 import pathspec
-from llama_index.core.node_parser import SentenceSplitter
 
 from metis.source_visibility import SourceVisibility
 from metis.utils import read_file_content
 from metis.utils import resolve_path_within_root
 
-from .runtime import EngineConfig
-from .runtime import EngineState
 from .source import ProfiledSourceArtifact
 from .source import SourceView
 from .source.profile import ProfileFiles
 
 if TYPE_CHECKING:
+    from .runtime import EngineConfig
     from .stages.review.models import ReviewCommand
-
-
-def _matches_suffix_pattern(name: str, pattern: str) -> bool:
-    if "*" not in pattern:
-        return name.endswith(pattern)
-    if pattern.count("*") != 1 or not pattern.endswith("*"):
-        return False
-    return pattern[:-1] in name
 
 
 @dataclass(slots=True)
@@ -49,13 +39,11 @@ class EngineRepository:
     def __init__(
         self,
         config: EngineConfig,
-        state: EngineState,
         *,
         load_repository_prompt: bool = False,
     ):
         self._load_repository_prompt = load_repository_prompt
         self._config = config
-        self._state = state
         self._metisignore_lock = Lock()
         self._review_path_specs: dict[
             str, tuple[tuple[str, ...], pathspec.GitIgnoreSpec]
@@ -144,82 +132,21 @@ class EngineRepository:
         view = self.source_view_for_path(path)
         return view.canonical if view is not None else None
 
-    def get_plugin_for_extension(self, extension):
-        registry = self._config.language_registry
-        if registry is not None:
-            return registry.get_plugin_for_extension(extension)
-        return self._config.ext_plugin_map.get(extension.lower())
-
     def get_plugin_for_path(self, path: str):
-        registry = self._config.language_registry
-        if registry is not None:
-            return registry.get_plugin_for_path(path)
-        ext = os.path.splitext(path)[1].lower()
-        plugin = self.get_plugin_for_extension(ext)
-        if plugin is not None:
-            return plugin
-
-        name = os.path.basename(path).lower()
-        for pattern, plugin in self._config.ext_pattern_plugin_map:
-            if _matches_suffix_pattern(name, pattern):
-                return plugin
-        return None
+        return self._config.language_registry.get_plugin_for_path(path)
 
     def get_language_name_for_path(self, path: str) -> str | None:
         if (profile := self.profiled_source) is not None:
             language = profile.language_for_path(self._config.codebase_path, path)
             if language is not None:
                 return language
-        registry = self._config.language_registry
-        if registry is not None:
-            return registry.language_name_for_path(path)
-        plugin = self.get_plugin_for_path(path)
-        if plugin is None:
-            return None
-        return str(getattr(plugin, "get_name", lambda: "")() or "").lower() or None
+        return self._config.language_registry.language_name_for_path(path)
 
     def has_language_file_role(self, path: str, role: str) -> bool:
-        registry = self._config.language_registry
-        if registry is None:
-            return False
-        manifest = registry.get_manifest_for_path(path)
-        if manifest is None:
-            return False
-        extension = os.path.splitext(str(path or ""))[1].lower()
-        role_extensions = getattr(manifest, f"{role}_extensions", ())
-        return extension in role_extensions
+        return self._config.language_registry.has_file_role(path, role)
 
     def get_codegraph_registration(self, path: str) -> str | None:
-        registry = self._config.language_registry
-        if registry is None:
-            return None
-        return registry.codegraph_registration_for_path(path)
-
-    def get_all_supported_code_extensions(self):
-        registry = self._config.language_registry
-        if registry is not None:
-            return registry.supported_code_extensions()
-        return sorted(self._config.code_exts)
-
-    def get_splitter_cached(self, plugin):
-        key = plugin.get_name()
-        if key in self._state.splitter_cache:
-            return self._state.splitter_cache[key]
-        splitter = plugin.get_splitter()
-        self._state.splitter_cache[key] = splitter
-        return splitter
-
-    def get_doc_splitter(self):
-        if self._state.doc_splitter is None:
-            self._state.doc_splitter = SentenceSplitter(
-                chunk_size=self._config.doc_chunk_size,
-                chunk_overlap=self._config.doc_chunk_overlap,
-            )
-        return self._state.doc_splitter
-
-    def rel_to_base(self, path):
-        base_path = os.path.abspath(self._config.codebase_path)
-        return base_path, os.path.relpath(path, base_path)
+        return self._config.language_registry.codegraph_registration_for_path(path)
 
     def resolve_metisignore_path(self) -> str | None:
         metisignore_file = getattr(self._config, "metisignore_file", None)
@@ -384,7 +311,7 @@ class EngineRepository:
                 return False
         except ValueError:
             return False
-        rel_path = self.normalize_match_path(full_path)
+        rel_path = os.path.relpath(full_path, base_path)
         profile = self.profiled_source
         if (
             profile is not None
@@ -395,19 +322,11 @@ class EngineRepository:
             if profile is not None:
                 raise FileNotFoundError(f"Profiled source disappeared: {rel_path}")
             return False
+        registry = self._config.language_registry
         if include_suffixed_sources:
-            registry = self._config.language_registry
-            match = (
-                registry.get_manifest_for_path(full_path)
-                if registry is not None
-                else self.get_language_name_for_path(full_path)
-            )
-            if match is None:
+            if registry.get_manifest_for_path(full_path) is None:
                 return False
-        elif (
-            os.path.splitext(full_path)[1].lower()
-            not in self.get_all_supported_code_extensions()
-        ):
+        elif not registry.supports_extension(os.path.splitext(full_path)[1]):
             return False
         if metisignore_spec and metisignore_spec.match_file(rel_path):
             return False

@@ -2,93 +2,58 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-from functools import partial
+import re
+from itertools import chain
 
-from metis.engine.codegraph.queries import _build_reverse_edges
-from metis.engine.nodes.codegraph.annotations import normalize_sink_type
+from metis.engine.codegraph import CodeGraph
+from metis.engine.codegraph.semantics import normalize_sink_type
 from metis.engine.nodes.reachability.options import DEFAULT_REACHABILITY_MAX_PATH_LENGTH
 
+from .domain import VulnerabilityFinding
 from .finding_paths import FindingPathAnnotator
-from .graph_utils import _node_sort_key
-from .graph_utils import _same_file
+from .graph_utils import _normalize_file_ref
 
 
-def participates_in_file(finding, target_file, graph):
-    if any(
-        _same_file(file_name, target_file)
-        for file_name in (
-            finding.primary_file,
-            finding.source_file,
-            finding.sink_file,
+def findings_for_files(
+    findings: list[VulnerabilityFinding], selected_files: set[str], graph: CodeGraph
+) -> list[VulnerabilityFinding]:
+    normalized = {_normalize_file_ref(path) for path in selected_files}
+
+    def participates(finding: VulnerabilityFinding) -> bool:
+        files = (finding.primary_file, finding.source_file, finding.sink_file)
+        if any(_normalize_file_ref(path) in normalized for path in files):
+            return True
+        functions = (
+            finding.primary_function,
+            finding.source_function,
+            finding.sink_function,
         )
-    ):
-        return True
-    for node_name in list(finding.path or []) + [
-        finding.primary_function,
-        finding.source_function,
-        finding.sink_function,
-    ]:
-        node = graph.get_node(node_name) if graph is not None else None
-        if node and _same_file(node.file_path, target_file):
-            return True
-        if str(node_name or "").startswith(f"{target_file}::"):
-            return True
-    return False
+        for name in chain(finding.path or (), functions):
+            node = graph.get_node(name)
+            if node and _normalize_file_ref(node.file_path) in normalized:
+                return True
+            # A qualified ID can identify a file even outside the focused graph.
+            if any(
+                name[: m.start()] in selected_files
+                for m in re.finditer(r"(?=::)", name or "")
+            ):
+                return True
+        return False
+
+    return [finding for finding in findings if participates(finding)]
 
 
 def prepare_findings(
-    findings,
-    graph,
+    findings: list[VulnerabilityFinding],
+    graph: CodeGraph,
     *,
-    max_path_length=DEFAULT_REACHABILITY_MAX_PATH_LENGTH,
-    target_file="",
-):
-    if target_file and findings:
-        findings = FindingPathAnnotator(
-            graph,
-            target_file,
-            reverse_edges=_build_reverse_edges(graph, partial(_node_sort_key, graph)),
-            max_path_length=max_path_length,
-        ).annotate(findings)
-    else:
-        findings = annotate_findings_with_source_paths(
-            findings,
-            graph,
-            max_path_length=max_path_length,
-        )
+    max_path_length: int = DEFAULT_REACHABILITY_MAX_PATH_LENGTH,
+    target_file: str | None = None,
+) -> list[VulnerabilityFinding]:
+    annotator = FindingPathAnnotator(graph, max_path_length=max_path_length)
+    prepared = []
     for finding in findings:
-        finding.vulnerability_type = normalize_sink_type(
-            getattr(finding, "vulnerability_type", "")
-        )
-    return findings
-
-
-def annotate_findings_with_source_paths(
-    findings,
-    graph,
-    *,
-    max_path_length=DEFAULT_REACHABILITY_MAX_PATH_LENGTH,
-):
-    annotated = []
-    annotators = {}
-    reverse_edges = None
-    for finding in findings:
-        target_file = finding.primary_file
-        if not target_file:
-            annotated.append(finding)
-            continue
-        annotator = annotators.get(target_file)
-        if annotator is None:
-            if reverse_edges is None:
-                reverse_edges = _build_reverse_edges(
-                    graph, partial(_node_sort_key, graph)
-                )
-            annotator = FindingPathAnnotator(
-                graph,
-                target_file,
-                reverse_edges=reverse_edges,
-                max_path_length=max_path_length,
-            )
-            annotators[target_file] = annotator
-        annotated.append(annotator.annotate_one(finding))
-    return annotated
+        annotated = annotator.annotate_one(finding, target_file or finding.primary_file)
+        annotated.vulnerability_type = normalize_sink_type(annotated.vulnerability_type)
+        prepared.append(annotated)
+    return prepared

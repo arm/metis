@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright 2026 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 from dataclasses import dataclass
 from dataclasses import field
 from typing import Protocol
@@ -8,6 +9,18 @@ from typing import Protocol
 from .models import CallSite
 from .models import SymbolReference
 from .models import Tag
+
+
+GLOBAL_INITIALIZER_ENTRYPOINT_REASON = (
+    "referenced by a global function table or initializer"
+)
+
+
+def normalize_sink_type(value: object) -> str:
+    value = str(value or "other")
+    normalized = value.strip().lower().replace("-", "_").replace(" ", "_")
+    normalized = re.sub(r"[^a-z0-9_]+", "_", normalized)
+    return re.sub(r"_+", "_", normalized).strip("_") or "other"
 
 
 @dataclass(frozen=True, slots=True)

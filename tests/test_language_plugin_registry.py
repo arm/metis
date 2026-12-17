@@ -115,6 +115,19 @@ def test_supported_language_names_comes_from_manifests_without_importing_plugins
     assert import_calls == []
 
 
+def test_extension_support_and_file_roles_use_manifest_metadata():
+    registry = registry_module.LanguagePluginRegistry(
+        [_make_manifest(source_extensions=[".c"], header_extensions=[".h"])]
+    )
+
+    assert registry.supports_extension(".C")
+    assert not registry.supports_extension(".txt")
+    assert registry.has_file_role("src/main.C", "source")
+    assert registry.has_file_role("src/main.h", "header")
+    assert not registry.has_file_role("src/main.h", "source")
+    assert not registry.has_file_role("unknown.txt", "source")
+
+
 def test_get_manifest_for_path_matches_extensions_and_systemverilog_suffix_patterns():
     registry = registry_module.LanguagePluginRegistry(
         [
@@ -138,6 +151,28 @@ def test_get_manifest_for_path_matches_extensions_and_systemverilog_suffix_patte
     )
     assert registry.get_manifest_for_path("rtl/cache_ctrl.sv").name == "systemverilog"
     assert registry.get_manifest_for_path("rtl/cache_ctrl.vp") is None
+
+
+@pytest.mark.parametrize("priority", [0, 10])
+def test_extension_priority_and_ties_are_resolved_only_on_match(priority):
+    registry = registry_module.LanguagePluginRegistry(
+        [
+            _make_manifest(name="first", extensions=[".c", ".h"]),
+            _make_manifest(name="second", extensions=[".h"], priority=priority),
+            _make_manifest(
+                name="pattern", extensions=[], filename_patterns=[".gen.*"], priority=20
+            ),
+        ]
+    )
+
+    assert registry.supported_code_extensions() == [".c", ".h"]
+    assert registry.get_manifest_for_path("source.gen.C").name == "first"
+    assert registry.get_manifest_for_path("source.gen.txt").name == "pattern"
+    if priority:
+        assert registry.get_manifest_for_path(".H").name == "second"
+    else:
+        with pytest.raises(ValueError, match="priority 0: first, second"):
+            registry.get_manifest_for_extension(".H")
 
 
 def test_codegraph_provider_uses_manifest_capabilities_without_loading_plugins(
@@ -428,18 +463,19 @@ def test_index_prepare_nodes_includes_suffix_pattern_code_files(tmp_path, monkey
         def get_name(self):
             return "systemverilog"
 
+        def get_splitter(self):
+            return Splitter()
+
     plugin = Plugin()
     repo = SimpleNamespace(
         get_language_name_for_path=lambda path: (
             "systemverilog" if str(path).endswith(".sv.vp") else None
         ),
-        get_doc_splitter=lambda: Splitter(),
         load_metisignore=lambda: None,
         is_metisignored=lambda _path, spec=None: False,
         get_plugin_for_path=lambda path: (
             plugin if str(path).endswith(".sv.vp") else None
         ),
-        get_splitter_cached=lambda _plugin: Splitter(),
     )
     vector_backend = Mock()
     config = SimpleNamespace(

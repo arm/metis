@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from collections.abc import Mapping
 from concurrent.futures import CancelledError
@@ -18,15 +17,14 @@ from metis.engine.codegraph import CodeGraphAnnotations
 from metis.engine.codegraph import CodeGraphDiagnostic
 from metis.engine.codegraph import CodeGraphNodeFacts
 from metis.engine.codegraph import CodeGraphSemantics
+from metis.engine.codegraph.semantics import GLOBAL_INITIALIZER_ENTRYPOINT_REASON
+from metis.engine.codegraph.semantics import normalize_sink_type
 
 from .progress import CONFIGURED_SECURITY_FUNCTIONS_DONE
 from .progress import CONFIGURED_SOURCE_FUNCTIONS_DONE
 from .semantics import CodeGraphSemanticsCatalog
 
 NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-GLOBAL_INITIALIZER_ENTRYPOINT_REASON = (
-    "referenced by a global function table or initializer"
-)
 
 
 class CodeGraphSourceFunction(BaseModel):
@@ -90,13 +88,6 @@ def annotate_graph(
             }
         )
     return failed_files, diagnostics
-
-
-def normalize_sink_type(value: object) -> str:
-    value = str(value or "other")
-    normalized = value.strip().lower().replace("-", "_").replace(" ", "_")
-    normalized = re.sub(r"[^a-z0-9_]+", "_", normalized)
-    return re.sub(r"_+", "_", normalized).strip("_") or "other"
 
 
 def _annotate_automatic_sources(graph: CodeGraph) -> None:

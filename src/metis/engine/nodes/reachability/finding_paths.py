@@ -3,13 +3,17 @@
 
 
 from collections import deque
-from collections.abc import Mapping
-from collections.abc import Sequence
 from dataclasses import replace
+from functools import cached_property
 from functools import partial
+from itertools import chain
 
+from metis.engine.codegraph import CodeGraph
+from metis.engine.codegraph import FunctionNode
+from metis.engine.codegraph.queries import _build_reverse_edges
 from metis.engine.nodes.reachability.options import DEFAULT_REACHABILITY_MAX_PATH_LENGTH
 
+from .domain import VulnerabilityFinding
 from .graph_utils import _node_sort_key
 from .graph_utils import _normalize_file_ref
 
@@ -17,99 +21,85 @@ from .graph_utils import _normalize_file_ref
 class FindingPathAnnotator:
     def __init__(
         self,
-        graph,
-        target_file: str,
+        graph: CodeGraph,
         *,
-        reverse_edges: Mapping[str, Sequence[str]],
         max_path_length: int = DEFAULT_REACHABILITY_MAX_PATH_LENGTH,
     ):
         self._graph = graph
-        self._target_file = _normalize_file_ref(target_file)
         self._max_path_length = max(1, int(max_path_length or 1))
-        self._node_sort_key = partial(_node_sort_key, self._graph)
-        self._reverse_edges = reverse_edges
+        self._node_sort_key = partial(_node_sort_key, graph)
 
-    def annotate(self, findings):
-        return [self.annotate_one(finding) for finding in findings]
+    @cached_property
+    def _reverse_edges(self) -> dict[str, list[str]]:
+        return _build_reverse_edges(self._graph, self._node_sort_key)
 
-    def annotate_one(self, finding):
-        target = self._finding_node(finding)
+    def annotate_one(
+        self, finding: VulnerabilityFinding, target_file: str
+    ) -> VulnerabilityFinding:
+        if not target_file or len(finding.path) >= self._max_path_length:
+            return finding
+        target = self._finding_node(finding, _normalize_file_ref(target_file))
         if not target:
             return finding
 
-        path = self._best_source_path_to(target.unique_name)
-        if not path or len(path) <= len(list(getattr(finding, "path", []) or [])):
+        path = self._best_source_path_to(target)
+        if len(path) <= len(finding.path):
             return finding
 
-        source = self._graph.get_node(path[0])
+        source = self._graph.nodes[path[0]]
         return replace(
             finding,
-            source_function=source.unique_name if source else finding.source_function,
-            source_file=source.file_path if source else finding.source_file,
-            source_line=source.line_number if source else finding.source_line,
+            source_function=source.unique_name,
+            source_file=source.file_path,
+            source_line=source.line_number,
             sink_function=target.unique_name,
             sink_file=target.file_path,
             sink_line=target.line_number,
             path=path,
         )
 
-    def _finding_node(self, finding):
-        candidates = [
-            getattr(finding, "primary_function", ""),
-            getattr(finding, "sink_function", ""),
-            getattr(finding, "source_function", ""),
-        ]
-        candidates.extend(reversed(list(getattr(finding, "path", []) or [])))
-
-        primary_file = _normalize_file_ref(getattr(finding, "primary_file", ""))
-        wanted_file = primary_file or self._target_file
-        if wanted_file and wanted_file != self._target_file:
+    def _finding_node(
+        self, finding: VulnerabilityFinding, target_file: str
+    ) -> FunctionNode | None:
+        if (
+            finding.primary_file
+            and _normalize_file_ref(finding.primary_file) != target_file
+        ):
             return None
 
-        for candidate in candidates:
-            node = self._lookup_node(candidate, wanted_file)
-            if node and _normalize_file_ref(node.file_path) == self._target_file:
+        functions = (
+            finding.primary_function,
+            finding.sink_function,
+            finding.source_function,
+        )
+        for name in chain(functions, reversed(finding.path)):
+            if not name:
+                continue
+            node = self._graph.get_node(name)
+            if node is None:
+                short_name = name.rsplit("::", 1)[-1]
+                matches = (
+                    candidate
+                    for unique in self._graph.name_index.get(short_name, ())
+                    if (candidate := self._graph.get_node(unique)) is not None
+                    and _normalize_file_ref(candidate.file_path) == target_file
+                )
+                node = min(matches, key=self._node_sort_key, default=None)
+            if node and _normalize_file_ref(node.file_path) == target_file:
                 return node
         return None
 
-    def _lookup_node(self, name: str, wanted_file: str):
-        if not name:
-            return None
-        node = self._graph.get_node(name)
-        if node:
-            return node
-
-        short_name = str(name).split("::")[-1]
-        matches = [
-            node
-            for unique in self._graph.name_index.get(short_name, ())
-            if (node := self._graph.get_node(unique)) is not None
-        ]
-        if wanted_file:
-            same_file = [
-                node
-                for node in matches
-                if _normalize_file_ref(node.file_path) == wanted_file
-            ]
-            if same_file:
-                matches = same_file
-        return min(matches, key=self._node_sort_key) if matches else None
-
-    def _best_source_path_to(self, target_name: str) -> list[str]:
-        target = self._graph.get_node(target_name)
-        if not target:
-            return []
+    def _best_source_path_to(self, target: FunctionNode) -> list[str]:
+        target_name = target.unique_name
         if target.is_source:
             return [target_name]
 
-        queue = deque([target_name])
+        queue = deque([(target_name, 1)])
         parents: dict[str, str | None] = {target_name: None}
-        depths = {target_name: 1}
         while queue:
-            current_name = queue.popleft()
-            depth = depths[current_name]
+            current_name, depth = queue.popleft()
             if depth >= self._max_path_length:
-                continue
+                break
             for caller_name in self._reverse_edges.get(current_name, ()):
                 if caller_name in parents:
                     continue
@@ -117,7 +107,6 @@ class FindingPathAnnotator:
                 if not caller:
                     continue
                 parents[caller_name] = current_name
-                depths[caller_name] = depth + 1
                 if caller.is_source:
                     path = [caller_name]
                     parent = parents[caller_name]
@@ -125,5 +114,5 @@ class FindingPathAnnotator:
                         path.append(parent)
                         parent = parents[parent]
                     return path
-                queue.append(caller_name)
+                queue.append((caller_name, depth + 1))
         return []

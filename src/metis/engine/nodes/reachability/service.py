@@ -19,10 +19,9 @@ from metis.utils import resolve_path_within_root
 
 from .domain import ReachabilityAnalysis
 from .domain import VulnerabilityFinding
-from .file_focus import FileFocusBuilder
-from .finding_preparer import participates_in_file
+from .finding_preparer import findings_for_files
 from .finding_preparer import prepare_findings
-from .graph_utils import _copy_graph_nodes
+from .graph_utils import focused_graph
 from .incremental_review import FrontierReviewOutcome
 from .incremental_review import IncrementalGraphReviewer
 from .options import ReachabilityReviewOptions
@@ -88,25 +87,23 @@ class ReachabilityService:
                 "Reachability could not review the target because the "
                 "canonical CodeGraph is empty.",
             )
-        focus = FileFocusBuilder(
-            codegraph,
-            max_path_length=options.max_path_length,
-        ).build(relative_target)
-        if not focus.target_nodes:
+        targets = {
+            node.unique_name for node in codegraph.get_file_nodes(relative_target)
+        }
+        if not targets:
             return unreviewable(
                 "codegraph.target_missing",
                 "Reachability could not review the target because it has no "
                 "function node in the canonical CodeGraph.",
             )
-        analysis_graph = _copy_graph_nodes(codegraph, focus.node_names)
         outcome, prepared, raw_count = self._review_findings(
-            analysis_graph,
+            focused_graph(codegraph, targets),
             codegraph=codegraph,
             jobs=jobs,
             options=options,
             memory_service=memory_service,
             navigation=navigation,
-            selected_node_ids=set(focus.target_nodes),
+            selected_node_ids=targets,
             selected_files={relative_target},
             target_file=relative_target,
         )
@@ -152,34 +149,22 @@ class ReachabilityService:
         missing_selected_files: list[str] = []
         if selected_files is not None:
             selected_node_ids = set()
-            focus_nodes: set[str] = set()
-            focus_builder = FileFocusBuilder(
-                codegraph,
-                max_path_length=options.max_path_length,
-            )
-            ordered_files = sorted(selected_files)
-            emit_phase_progress(
-                options.progress_callback, "analysis", 0, len(ordered_files)
-            )
+            total = len(selected_files)
+            emit_phase_progress(options.progress_callback, "analysis", 0, total)
             present_files: set[str] = set()
             for node in codegraph.nodes.values():
                 if node.file_path in selected_files:
                     selected_node_ids.add(node.unique_name)
                     present_files.add(node.file_path)
-            for completed, selected_file in enumerate(ordered_files, start=1):
-                if selected_file not in present_files:
-                    missing_selected_files.append(selected_file)
-                if completed == len(ordered_files):
-                    focus_nodes = focus_builder.node_names_for_targets(
-                        selected_node_ids
-                    )
+            missing_selected_files = sorted(selected_files - present_files)
+            analysis_graph = focused_graph(codegraph, selected_node_ids)
+            for completed in range(1, total + 1):
                 emit_phase_progress(
                     options.progress_callback,
                     "analysis",
                     completed,
-                    len(ordered_files),
+                    total,
                 )
-            analysis_graph = _copy_graph_nodes(codegraph, focus_nodes)
         target_missing = tuple(
             f"codegraph.target_missing:{file_path}"
             for file_path in missing_selected_files
@@ -240,15 +225,8 @@ class ReachabilityService:
             selected_node_ids=selected_node_ids,
         )
         findings = self._filter_authoritative_scope(outcome.findings, memory_service)
-        if selected_files is not None:
-            findings = [
-                finding
-                for finding in findings
-                if any(
-                    participates_in_file(finding, selected_file, analysis_graph)
-                    for selected_file in selected_files
-                )
-            ]
+        if findings and selected_files is not None:
+            findings = findings_for_files(findings, selected_files, analysis_graph)
         prepared = prepare_findings(
             findings,
             analysis_graph,
@@ -262,19 +240,16 @@ class ReachabilityService:
         findings: Sequence[VulnerabilityFinding],
         memory_service,
     ) -> list[VulnerabilityFinding]:
-        context_by_file: dict[str, list[dict[str, Any]]] = {}
+        policies: dict[str, dict[str, Any] | None] = {}
         kept: list[VulnerabilityFinding] = []
         for finding in findings:
             file_path = finding.primary_file
-            if file_path not in context_by_file:
-                context_by_file[file_path] = get_threat_model_context(
-                    memory_service,
+            if file_path not in policies:
+                policies[file_path] = threat_model_scope_policy(
+                    get_threat_model_context(memory_service, path=file_path),
                     path=file_path,
                 )
-            policy = threat_model_scope_policy(
-                context_by_file[file_path],
-                path=file_path,
-            )
+            policy = policies[file_path]
             if policy is None:
                 kept.append(finding)
                 continue

@@ -111,6 +111,34 @@ def test_engine_execution_configuration_boundary(tmp_path, capability_settings, 
         assert configuration == original
 
 
+def test_file_triage_bypasses_control_dependencies_but_direct_triage_runs_them(
+    tmp_path, capability_settings, execution_with_index, dummy_backend, dummy_llm
+):
+    execution_with_index["stages"]["triage"]["depends_on"] = ["initialize"]
+    source = tmp_path / "source.sarif"
+    source.write_text('{"version":"2.1.0","runs":[]}', encoding="utf-8")
+    with closing(
+        MetisEngine(
+            codebase_path=str(tmp_path),
+            vector_backend=dummy_backend,
+            llm_provider=dummy_llm,
+            max_workers=1,
+            max_token_length=2048,
+            llama_query_model="gpt-test",
+            similarity_top_k=3,
+            capability_settings=capability_settings,
+            execution_config=execution_with_index,
+        )
+    ) as engine:
+        engine.indexing.index_codebase = Mock()
+        result = engine.execute_triage_file(source, tmp_path / "result.sarif")
+        assert result["total"] == 0
+        engine.indexing.index_codebase.assert_not_called()
+
+        engine.execute_triage({"version": "2.1.0", "runs": []})
+        engine.indexing.index_codebase.assert_called_once_with()
+
+
 def test_index_capability_rejects_missing_retrievers(capability_settings):
     bad_backend = Mock()
     bad_backend.init = Mock()

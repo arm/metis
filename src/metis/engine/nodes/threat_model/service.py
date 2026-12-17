@@ -29,7 +29,6 @@ from metis.engine.execution.contracts import ExecutionDiagnostic
 from metis.engine.llm_runner import invoke_langchain_json_prompt_with_retry
 from metis.engine.model_tool_runner import ModelInputLimitError
 from metis.engine.repository import EngineRepository
-from metis.engine.runtime import EngineState
 from metis.memory import MemoryRecord
 from metis.memory import MemoryService
 from metis.memory.fingerprints import file_fingerprint
@@ -127,7 +126,7 @@ def initialize_threat_model_memory(
     if service is None:
         raise RuntimeError("Repository memory service is not configured")
 
-    repository = repository or EngineRepository(config, EngineState())
+    repository = repository or EngineRepository(config)
     repo_root = Path(config.codebase_path).expanduser().resolve()
     repo_fp = repo_fingerprint(repo_root)
     threat_config = config.threat_model_config
@@ -537,7 +536,7 @@ def _model_distilled_source_claims(
     model = config.llama_query_model
     if llm_provider is None or not model:
         return []
-    evidence_chunks = []
+    evidence_chunks: list[str] = []
     next_chunks = [text] if text else []
     while len(next_chunks) != len(evidence_chunks):
         evidence_chunks = next_chunks

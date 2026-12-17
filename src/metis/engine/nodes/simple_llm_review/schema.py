@@ -1,21 +1,26 @@
 # SPDX-FileCopyrightText: Copyright 2025 Arm Limited and/or its affiliates <open-source-office@arm.com>
 # SPDX-License-Identifier: Apache-2.0
 
-from pydantic import BaseModel, Field, confloat, constr, field_validator, ConfigDict
+from typing import Annotated
+
+from pydantic import BaseModel
+from pydantic import ConfigDict
+from pydantic import Field
+from pydantic import StringConstraints
+from pydantic import field_validator
 
 from metis.severity import SEVERITY_ALIASES
 from metis.severity import SEVERITY_TITLES
 from metis.severity import Severity
 
+_Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 _CWE_PATTERN = r"^(CWE-[1-9][0-9]*|CWE-Unknown)$"
 _PROMPT_INDENT = "    "
 
 
 class ReviewIssueModel(BaseModel):
-    issue: constr(strip_whitespace=True, min_length=1) = Field(
-        description="A short description of the vulnerability."
-    )
-    code_snippet: constr(strip_whitespace=True, min_length=1) = Field(
+    issue: _Text = Field(description="A short description of the vulnerability.")
+    code_snippet: _Text = Field(
         description="""The exact lines of code that exhibit this vulnerability. This field should
                        only contain code found in the file."""
     )
@@ -27,24 +32,27 @@ class ReviewIssueModel(BaseModel):
         default=None,
         description="Absolute line number where the vulnerable code ends.",
     )
-    reasoning: constr(strip_whitespace=True, min_length=1) = Field(
+    reasoning: _Text = Field(
         description="A detailed explanation of why you identified this as a vulnerability."
     )
-    mitigation: constr(strip_whitespace=True, min_length=1) = Field(
+    mitigation: _Text = Field(
         description="A recommended approach or fix to resolve the issue."
     )
-    confidence: confloat(ge=0.0, le=1.0) = Field(
+    confidence: float = Field(
+        ge=0.0,
+        le=1.0,
         description="""A float between 0 and 1 indicating your confidence in the finding.
                        Scoring guidelines:
                        Confidence measures evidence strength, not ease of exploitation or severity.
                        1.0-0.9: A concrete causal chain and its preconditions are supported by source evidence.
                        0.89-0.8: Strong evidence with explicitly stated remaining assumptions.
                        0.79-0.7: A plausible mechanism with limited supporting evidence.
-                       <0.69: Speculative issue, not enough information."""
+                       <0.69: Speculative issue, not enough information.""",
     )
-    cwe: constr(pattern=_CWE_PATTERN) = Field(
+    cwe: str = Field(
+        pattern=_CWE_PATTERN,
         description="""The most appropriate CWE identifier in the format "CWE-<number>"
-                      '(e.g. "CWE-79"). If no suitable CWE exists, respond with "CWE-Unknown"."""
+                      '(e.g. "CWE-79"). If no suitable CWE exists, respond with "CWE-Unknown".""",
     )
     severity: Severity = Field(
         description=f"""A qualitative rating of the risk level based on CVSS 4.0.
@@ -68,11 +76,6 @@ class ReviewResponseModel(BaseModel):
     )
 
     model_config = ConfigDict(extra="forbid")
-
-
-def review_schema_json():
-    """Return the JSON schema derived from the Pydantic response model."""
-    return ReviewResponseModel.model_json_schema()
 
 
 def review_schema_prompt():

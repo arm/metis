@@ -13,6 +13,7 @@ from metis.engine.source import SourceMap
 from metis.engine.source import source_map
 from metis.engine.source.anchor import CONFIDENCE_DISAMBIGUATED
 from metis.engine.source.anchor import CONFIDENCE_EXACT
+from metis.engine.source.anchor import CONFIDENCE_FUZZY
 
 
 @pytest.mark.parametrize(
@@ -56,6 +57,24 @@ def test_missing_verbatim_match_still_uses_fuzzy_resolution() -> None:
     source = SourceMap.for_text("fixture.js", "const answer = 42;\n")
     assert source.resolve_snippet("const   answer = 42;") is not None
     assert source.resolve_snippet("absent();") is None
+
+
+@pytest.mark.parametrize(
+    "snippet,hint,expected",
+    [
+        ("first  line\nsecond  line\nthird  line", None, (1, 2)),
+        ("first  line\nsecond  line\nthird  line", range(8, 10), (8, 9)),
+        ("first  line\nsecond  line\nsecond  line\nthird  line", range(1, 3), (8, 9)),
+    ],
+)
+def test_fuzzy_lookup_weights_repeated_lines_before_applying_hint(
+    snippet, hint, expected
+):
+    source = SourceMap.for_text(
+        "fixture.txt", "first line\nfirst line\n\n\n\n\n\nsecond line\nthird line"
+    )
+    anchor = source.resolve_snippet(snippet, hint=hint)
+    assert anchor == source.anchor_for_lines(*expected, confidence=CONFIDENCE_FUZZY)
 
 
 def test_chunks_sharing_a_line_hash_original_source_once(monkeypatch) -> None:

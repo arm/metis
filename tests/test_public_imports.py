@@ -13,10 +13,33 @@ from textwrap import dedent
 import pytest
 
 
+def test_source_discovery_and_c_family_provider_load_without_index_or_nodes():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            dedent(
+                """
+                import sys
+                import metis.engine.repository
+                import metis.plugins.c_family.codegraph
+                import metis.plugins.c_family.semantics
+                assert "metis.engine.nodes" not in sys.modules
+                assert "llama_index.core" not in sys.modules
+                """
+            ),
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
 @pytest.mark.parametrize(
     "order",
-    permutations(
-        ("metis.execution_nodes", "metis.execution_stages", "metis.capabilities")
+    tuple(
+        permutations(
+            ("metis.execution_nodes", "metis.execution_stages", "metis.capabilities")
+        )
     ),
 )
 def test_public_contracts_import_concurrently_without_loading_engine(order):

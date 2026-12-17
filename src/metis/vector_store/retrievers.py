@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from itertools import zip_longest
 from typing import Any
 
 from langchain_core.documents import Document
@@ -118,10 +119,7 @@ class ChromaCollectionRetriever:
         documents = _first_result_list(result.get("documents"))
         metadatas = _first_result_list(result.get("metadatas"))
         out: list[Document] = []
-        row_count = max(len(documents), len(metadatas))
-        for idx in range(row_count):
-            raw_text = documents[idx] if idx < len(documents) else ""
-            metadata = metadatas[idx] if idx < len(metadatas) else {}
+        for raw_text, metadata in zip_longest(documents, metadatas):
             text = document_text(raw_text) or document_text(metadata)
             if not text:
                 continue
@@ -180,15 +178,10 @@ def document_text(document: Any) -> str:
 
 
 def retrieve_documents(retriever: Any, query: str):
-    get_relevant_documents = getattr(retriever, "get_relevant_documents", None)
-    if callable(get_relevant_documents):
-        return get_relevant_documents(query)
-    invoke = getattr(retriever, "invoke", None)
-    if callable(invoke):
-        return invoke(query)
-    retrieve = getattr(retriever, "retrieve", None)
-    if callable(retrieve):
-        return retrieve(query)
+    for name in ("get_relevant_documents", "invoke", "retrieve"):
+        method = getattr(retriever, name, None)
+        if callable(method):
+            return method(query)
     return []
 
 
@@ -219,23 +212,17 @@ def _node_content_text(node_content: Any) -> str:
 
 
 def _embed_query(embed_model: Any, query: str) -> list[float]:
-    get_query_embedding = getattr(embed_model, "get_query_embedding", None)
-    if callable(get_query_embedding):
-        return list(get_query_embedding(query))
-    embed_query = getattr(embed_model, "embed_query", None)
-    if callable(embed_query):
-        return list(embed_query(query))
+    for name in ("get_query_embedding", "embed_query"):
+        method = getattr(embed_model, name, None)
+        if callable(method):
+            return list(method(query))
     raise TypeError("Embedding model does not support query embeddings.")
 
 
 def _first_result_list(value: Any) -> list[Any]:
-    if not value:
+    if not isinstance(value, list) or not value:
         return []
-    if isinstance(value, list) and value and isinstance(value[0], list):
-        return list(value[0])
-    if isinstance(value, list):
-        return list(value)
-    return []
+    return value[0] if isinstance(value[0], list) else value
 
 
 def _document_from_node(node: Any) -> Document:
