@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.prompts import ChatPromptTemplate
 
 from metis.engine.model_tool_runner import ModelInputLimitError
+from metis.engine.model_tool_runner import ModelMessageLimitError
 from metis.engine.model_tool_runner import ModelOutputLimitError
 from metis.engine.model_tool_runner import ModelResponseIncompleteError
 from metis.engine.model_tool_runner import ModelToolConfigurationError
@@ -238,6 +239,13 @@ def test_failed_tool_loop_discards_observations(monkeypatch, error):
     ("metadata", "error_type"),
     [
         ({"finish_reason": "length"}, ModelOutputLimitError),
+        (
+            {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_messages"},
+            },
+            ModelMessageLimitError,
+        ),
         (
             {
                 "status": "incomplete",

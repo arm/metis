@@ -183,9 +183,8 @@ may have no tasks or prompts.
 - `memory`: one semantic repository-memory operation
 - `threat_context`: threat-model policy retrieval and application
 
-Logical prompts and physical model calls are deliberately separate. Structured
-output fallback, retries, and model/tool rounds may cause more than one
-`llm.call` under one `prompt`.
+A single `prompt` can include multiple `llm.call` spans for tool rounds,
+structured output fallback, retries or continuations.
 
 Triage step output and final state retain the `decision_*` fields. The internal
 typed `decision` is also recorded.
@@ -201,6 +200,7 @@ Metis currently emits these stable event names:
 - `diagnostic`: execution or node diagnostic
 - `retry`: retry reason and backoff
 - `model.round`: one response in a model/tool loop
+- `model.continuation`: OpenAI `max_messages` recovery status
 - `usage`: token usage for one physical model call
 - `decision`: deterministic or policy-driven decision
 - `artifact`: review, triage, or threat-model result, or a streamed report reference
@@ -248,6 +248,8 @@ credentials, and secrets are replaced with:
 ```json
 {"$redacted": true, "sha256": "<sha256>"}
 ```
+
+Metis omits OpenAI replay history and redacts `encrypted_content`.
 
 Sensitive command-line flag values are also redacted. Redaction cannot infer
 secrets embedded in source code, prompts, responses, or tool output. Treat full

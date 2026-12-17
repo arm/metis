@@ -425,7 +425,7 @@ def test_access_programs_reach_the_top_level_responses_body(
     from functools import partial
     import json
 
-    import httpx
+    import httpx2
 
     from metis.providers import openai_compatible
     from metis.providers.config import build_provider_config
@@ -438,7 +438,7 @@ def test_access_programs_reach_the_top_level_responses_body(
         requests.append(payload)
         assert request.url.path == "/v1/responses"
         assert "access_programs" not in request.headers
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "id": "resp_test",
@@ -482,7 +482,7 @@ def test_access_programs_reach_the_top_level_responses_body(
         raw_config=raw_config,
         section="llm_provider",
     )
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
         monkeypatch.setattr(
             openai_compatible, "ChatOpenAI", partial(ChatOpenAI, http_client=client)
         )
