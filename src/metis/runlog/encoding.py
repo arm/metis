@@ -30,6 +30,7 @@ _SENSITIVE_KEYS = frozenset(
         "client_secret",
         "cookie",
         "credentials",
+        "encrypted_content",
         "password",
         "pg_password",
         "private_key",

@@ -84,6 +84,7 @@ _EVENT_EXPLANATIONS = {
     "diagnostic": "An execution warning or error raised during the current operation.",
     "retry": "A retry scheduled after the previous attempt failed or returned an invalid result.",
     "model.round": "One model response in the tool loop and the tool calls it requested.",
+    "model.continuation": "A stateless continuation scheduled after the assistant-item limit, or the result of recovering the logical prompt.",
     "usage": "The token usage reported for this model-provider request.",
     "decision": "A policy, model, or deterministic adjudication decision made during the current operation.",
     "artifact": "A review, triage, or threat-model result or report reference produced by Metis.",

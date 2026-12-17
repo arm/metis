@@ -27,6 +27,7 @@ dependencies = [
   "langsmith==0.14.12",
   "llama-index>=0.14.25",
   "llama-index-vector-stores-chroma>=0.6.0",
+  "openai>=3.59.0,<4",
   "pathspec>=1.1.1",
   "prompt-toolkit>=3.0.53",
   "pydantic>=2.14.1",

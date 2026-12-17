@@ -716,11 +716,15 @@ Bind this stage's `review` input to `review.findings` to consume the default
 Review stage's published findings. `ReviewRun` is the internal node-to-node
 collection contract; `FinalReviewRun` and `JsonPromptRequest` are also available
 from `metis.execution_nodes` for separately distributed handlers.
-`JsonPromptRequest.max_input_tokens` optionally limits rendered model inputs,
-including tool history and retries, using the provider's token counter. It is
-separate from the output `max_tokens` limit and defaults to no additional input
-guard for existing callers. Provider-specific message/schema framing is not
-included in that estimate.
+
+`JsonPromptRequest.max_input_tokens` optionally limits each call, including
+retries and continuations. The provider's token estimate includes tool history
+but excludes message and schema framing. `max_tokens` limits output separately.
+
+Only `openai` resumes a turn after `max_messages`, up to twice per logical
+prompt. Metis keeps replay history in memory and reuses completed tool results.
+If replay is unsafe or the limit persists, Metis raises `ModelMessageLimitError`
+(a `ModelResponseIncompleteError`) without calling `on_output_limit`.
 
 Exhausted output-limit retries call `JsonPromptRequest.on_output_limit` once and
 return `None`, or raise `ModelOutputLimitError` when no callback is configured.

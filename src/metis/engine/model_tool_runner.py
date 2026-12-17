@@ -15,6 +15,7 @@ from langchain_openai.chat_models.base import BaseChatOpenAI
 
 from metis import runlog
 from metis.engine.concurrency import _cancellation_checkpoint
+from metis.providers.openai_responses import ResponsesChat
 from metis.utils import safe_int
 
 logger = logging.getLogger("metis")
@@ -26,7 +27,7 @@ class ModelToolConfigurationError(ValueError):
 
 
 class ModelToolResultError(RuntimeError):
-    """Raised when retained tool results cannot be observed before parsing."""
+    """Raised when tool results cannot be safely reused or observed."""
 
 
 class ModelInputLimitError(ValueError):
@@ -48,6 +49,22 @@ class ModelOutputLimitError(ModelResponseIncompleteError):
     pass
 
 
+class ModelMessageLimitError(ModelResponseIncompleteError):
+    """The provider's assistant-item limit could not be recovered in place."""
+
+
+def model_incomplete_reason(response: BaseMessage) -> str | None:
+    for metadata in (response.response_metadata, response.additional_kwargs):
+        details = metadata.get("incomplete_details")
+        if (
+            str(metadata.get("status", "")).strip().lower() == "incomplete"
+            and isinstance(details, dict)
+            and details.get("reason")
+        ):
+            return str(details["reason"]).strip().lower()
+    return None
+
+
 def require_completed_model_response(
     response: object, *, tool_evidence: tuple[str, ...] = ()
 ) -> None:
@@ -56,7 +73,13 @@ def require_completed_model_response(
             "model response did not include a raw message",
             tool_evidence=tool_evidence,
         )
-    if _response_reached_output_limit(response):
+    reason = model_incomplete_reason(response)
+    if reason == "max_messages":
+        raise ModelMessageLimitError(
+            "model response incomplete: max_messages; no stateless replay available",
+            tool_evidence=tool_evidence,
+        )
+    if reason == "max_output_tokens" or _response_reached_output_limit(response):
         raise ModelOutputLimitError(
             "model response reached its output token limit",
             tool_evidence=tool_evidence,
@@ -74,6 +97,11 @@ def require_completed_model_response(
         if status in {"incomplete", "failed", "cancelled", "queued", "in_progress"}:
             raise ModelResponseIncompleteError(
                 f"model response did not complete: {status}",
+                tool_evidence=tool_evidence,
+            )
+        if metadata.get("invalid_response"):
+            raise ModelResponseIncompleteError(
+                f"model response contained {metadata['invalid_response']}",
                 tool_evidence=tool_evidence,
             )
         if metadata.get("refusal") or any(
@@ -97,14 +125,6 @@ def _response_reached_output_limit(response: object) -> bool:
         metadata = getattr(response, attribute, None)
         if not isinstance(metadata, dict):
             continue
-        incomplete_details = metadata.get("incomplete_details")
-        if (
-            str(metadata.get("status", "")).strip().lower() == "incomplete"
-            and isinstance(incomplete_details, dict)
-            and str(incomplete_details.get("reason", "")).strip().lower()
-            == "max_output_tokens"
-        ):
-            return True
         for key in _STOP_REASON_KEYS:
             value = metadata.get(key)
             if isinstance(value, str) and value.strip().lower() in {
@@ -213,7 +233,8 @@ def invoke_model_with_tools(
         messages = prompt.invoke(variables).to_messages()
         evidence: list[str] = []
         observations: list[tuple[str, dict[str, Any], str]] = []
-        keep_tools = isinstance(chat, BaseChatOpenAI)
+        keep_tools = isinstance(chat, (BaseChatOpenAI, ResponsesChat))
+        completed_calls: dict[str, tuple[dict[str, Any], ToolMessage]] = {}
         can_finalize = generate_final_response or (final_answer_only and keep_tools)
         counted = input_tokens = 0
         for round_index in range(1, max_tool_rounds + 2):
@@ -233,6 +254,8 @@ def invoke_model_with_tools(
                     break
                 raise
             counted = len(messages)
+            if isinstance(chat, ResponsesChat):
+                chat.input_tokens = input_tokens
             _cancellation_checkpoint()
             if final:
                 if on_tool_round_limit is not None:
@@ -279,11 +302,22 @@ def invoke_model_with_tools(
                 _cancellation_checkpoint()
                 _observe_tool_results(observations, on_tool_result)
                 return content, tuple(evidence)
+            if isinstance(chat, ResponsesChat):
+                # Includes any continuation history not present in traced messages.
+                input_tokens = chat.input_tokens
             messages.append(last_response)
             for index, tool_call in enumerate(tool_calls):
                 name = str(tool_call.get("name") or "")
                 args = tool_call.get("args") or {}
                 tool_call_id = str(tool_call.get("id") or f"{name}-{index}")
+                if tool_call_id in completed_calls:
+                    previous_args, previous_result = completed_calls[tool_call_id]
+                    if previous_result.name != name or previous_args != args:
+                        raise ModelToolResultError(
+                            "Model reused a tool call ID with different arguments"
+                        )
+                    messages.append(previous_result)
+                    continue
                 status = "success"
                 with runlog.span(
                     "tool",
@@ -348,14 +382,15 @@ def invoke_model_with_tools(
                     f"Output:\n{content}"
                 )
                 runlog.bump("tool_calls")
-                messages.append(
-                    ToolMessage(
-                        content=content,
-                        name=name,
-                        tool_call_id=tool_call_id,
-                        status=status,
-                    )
+                result = ToolMessage(
+                    content=content,
+                    name=name,
+                    tool_call_id=tool_call_id,
+                    status=status,
                 )
+                messages.append(result)
+                if isinstance(chat, ResponsesChat):
+                    completed_calls[tool_call_id] = (args, result)
         loop_span.end(attributes={"rounds": max_tool_rounds})
         _cancellation_checkpoint()
         _observe_tool_results(observations, on_tool_result)

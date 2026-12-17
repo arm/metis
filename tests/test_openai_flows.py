@@ -10,7 +10,7 @@ import sys
 from contextlib import closing
 from urllib.parse import unquote
 
-import httpx
+import httpx2
 import pytest
 import yaml
 from langchain_openai import ChatOpenAI
@@ -81,11 +81,11 @@ def openai_cli(tmp_path, monkeypatch):
             body = json.loads(request.content)
             requests.append(body)
             if not pending:
-                return httpx.Response(
+                return httpx2.Response(
                     400, json={"error": {"message": "Unexpected request"}}
                 )
             response = pending.pop(0)
-            if isinstance(response, httpx.Response):
+            if isinstance(response, httpx2.Response):
                 return response
             if isinstance(response, list):
                 outputs = response
@@ -95,8 +95,8 @@ def openai_cli(tmp_path, monkeypatch):
                     assert name in {tool["name"] for tool in body["tools"]}
                     output = {
                         "type": "function_call",
-                        "id": "fc_offline",
-                        "call_id": "call_offline",
+                        "id": f"fc_offline_{len(requests)}",
+                        "call_id": f"call_offline_{len(requests)}",
                         "name": name,
                         "arguments": json.dumps(arguments),
                         "status": "completed",
@@ -120,7 +120,7 @@ def openai_cli(tmp_path, monkeypatch):
                         "status": "completed",
                     }
                 outputs = [output]
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json={
                     "id": "resp_offline",
@@ -137,7 +137,7 @@ def openai_cli(tmp_path, monkeypatch):
 
         config_path = tmp_path / "input.yaml"
         config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
             monkeypatch.setattr(
                 "metis.providers.openai_compatible.ChatOpenAI",
                 lambda **kwargs: ChatOpenAI(http_client=client, **kwargs),
@@ -649,6 +649,8 @@ def test_review_only_then_external_triage_reuses_completed_report(openai_cli):
         "unobserved_citation",
         "duplicate_status",
         "commentary_only",
+        "continued_decision",
+        "exhausted_continuation",
     ],
 )
 def test_cli_triage_reuses_final_verdict_or_falls_back(openai_cli, scenario):
@@ -666,7 +668,11 @@ def test_cli_triage_reuses_final_verdict_or_falls_back(openai_cli, scenario):
     triage["nodes"]["triage"]["capabilities"] = ["navigation"]
     execution.update(inputs={"sarif": sarif}, stages={"triage": triage})
 
-    navigate = scenario in {"phased_navigation", "duplicate_status"}
+    continue_decision = scenario in {"continued_decision", "exhausted_continuation"}
+    navigate = continue_decision or scenario in {
+        "phased_navigation",
+        "duplicate_status",
+    }
     if navigate:
         engine["model_tools"]["max_rounds"] = 1
     expected_line = far_line if navigate else 1
@@ -679,7 +685,36 @@ def test_cli_triage_reuses_final_verdict_or_falls_back(openai_cli, scenario):
         responses.append(
             ("sed", {"path": source.name, "start_line": far_line, "end_line": far_line})
         )
-    if scenario == "duplicate_status":
+    if continue_decision:
+        responses.append((None, "Use structured fallback"))
+        for turn in range(3 if scenario == "exhausted_continuation" else 1):
+            responses.append(
+                httpx2.Response(
+                    200,
+                    json={
+                        "id": f"resp_limit_{turn}",
+                        "object": "response",
+                        "created_at": 1,
+                        "model": "gpt-6-astra",
+                        "status": "incomplete",
+                        "incomplete_details": {"reason": "max_messages"},
+                        "output": [
+                            {
+                                "type": "reasoning",
+                                "id": f"rs_{turn}",
+                                "summary": [],
+                                "encrypted_content": f"opaque-{turn}",
+                            }
+                        ],
+                        "usage": {
+                            "input_tokens": 50,
+                            "output_tokens": 20,
+                            "total_tokens": 70,
+                        },
+                    },
+                )
+            )
+    elif scenario == "duplicate_status":
         responses.append((None, json.dumps(draft)[:-1] + ', "status":"invalid"}'))
     elif scenario in {"commentary_only", "phased_navigation"}:
         draft_json = json.dumps(draft)
@@ -711,10 +746,18 @@ def test_cli_triage_reuses_final_verdict_or_falls_back(openai_cli, scenario):
         responses.append((None, draft))
 
     reused = scenario in {"initial_window", "phased_navigation"}
-    if not reused:
+    exhausted = scenario == "exhausted_continuation"
+    if not reused and not exhausted:
         responses.append(("TriageDecisionModel", fallback))
 
-    requests = run(responses)
+    requests = run(responses, exit_code=1 if exhausted else 0)
+    if continue_decision:
+        assert all(
+            request["tool_choice"]
+            == {"type": "function", "name": "TriageDecisionModel"}
+            and request["input"][: len(requests[2]["input"])] == requests[2]["input"]
+            for request in requests[2:]
+        )
     if navigate:
         assert requests[1]["tool_choice"] == "none"
         assert requests[1]["tools"] == requests[0]["tools"]
@@ -724,6 +767,11 @@ def test_cli_triage_reuses_final_verdict_or_falls_back(openai_cli, scenario):
             assert "21: int inspected_value" in evidence
     report = json.loads((root / "report.sarif").read_text())
     result = report["runs"][0]["results"][0]["properties"]
+    if exhausted:
+        assert result["metisTriageDecisionSource"] == "execution_failure"
+        assert result["metisTriaged"] is False
+        assert "opaque-" not in json.dumps(report)
+        return
     assert result["metisTriageDecisionSource"] == "model"
     assert result["metisTriageStatus"] == "valid"
     assert result["metisTriageReason"] == (draft if reused else fallback)["reason"]
@@ -747,7 +795,7 @@ def test_cli_failures_preserve_outputs_and_recover_from_partial_report(
         ("ReviewResponseModel", review_response(source)),
         ("DeduplicationDecision", {"groups": []}),
     ]
-    unauthorized = httpx.Response(
+    unauthorized = httpx2.Response(
         401,
         json={
             "error": {

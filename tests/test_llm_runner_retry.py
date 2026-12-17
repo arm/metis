@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
-import httpx
+import httpx2
 import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
@@ -17,12 +17,14 @@ from openai import APIStatusError
 from openai import APITimeoutError
 from pydantic import BaseModel
 
+from metis import runlog
 from metis.engine.concurrency import _bind_cancellation
 from metis.engine.llm_runner import JsonPromptRequest
 from metis.engine.llm_runner import JsonPromptRunner
 from metis.engine.llm_runner import ModelOutputLimitError
 from metis.engine.llm_runner import rendered_prompt_token_count
 from metis.engine.model_tool_runner import ModelInputLimitError
+from metis.engine.model_tool_runner import ModelMessageLimitError
 from metis.engine.model_tool_runner import ModelResponseIncompleteError
 from metis.engine.model_tool_runner import ModelToolResultError
 from metis.engine.nodes.simple_llm_review.graph import _normalize_reviews
@@ -30,6 +32,7 @@ from metis.engine.nodes.simple_llm_review.schema import ReviewResponseModel
 from metis.engine.nodes.simple_llm_review.service import SimpleLlmReviewService
 from metis.engine.stages.review.models import ReviewStatus
 from metis.providers.openai import OpenAIProvider
+from metis.usage.runtime import UsageRuntime
 
 
 class _CountingProvider:
@@ -1132,22 +1135,22 @@ def test_bedrock_transient_failures_keep_transport_retry_budget(
 def openai_transport(monkeypatch):
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
-    responses: list[httpx.Response | Exception] = []
-    requests: list[httpx.Request] = []
+    responses: list[httpx2.Response | Exception] = []
+    requests: list[httpx2.Request] = []
 
     def respond(request):
         response = responses[min(len(requests), len(responses) - 1)]
         requests.append(request)
         if isinstance(response, Exception):
             raise response
-        return httpx.Response(
+        return httpx2.Response(
             response.status_code,
             headers=response.headers,
             content=response.content,
             request=request,
         )
 
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+    with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
         monkeypatch.setattr(
             "metis.providers.openai_compatible.ChatOpenAI",
             lambda **kwargs: ChatOpenAI(http_client=client, **kwargs),
@@ -1162,7 +1165,7 @@ def openai_transport(monkeypatch):
 
 
 def _openai_review_response(arguments, *, status="completed", reason=None, error=None):
-    return httpx.Response(
+    return httpx2.Response(
         200,
         json={
             "id": "resp_test",
@@ -1187,6 +1190,366 @@ def _openai_review_response(arguments, *, status="completed", reason=None, error
             "parallel_tool_calls": False,
         },
     )
+
+
+def _message_limit(turn=1, *, commentary=False):
+    output = []
+    for i in range(101):
+        if commentary and i % 2:
+            output.append(
+                {
+                    "type": "message",
+                    "id": f"msg_{turn}_{i}",
+                    "role": "assistant",
+                    "status": "completed",
+                    "phase": "commentary",
+                    "content": [
+                        {"type": "output_text", "text": part, "annotations": []}
+                        for part in ("Checking ", f"item {i}.")
+                    ],
+                }
+            )
+        else:
+            output.append(
+                {
+                    "type": "reasoning",
+                    "id": f"rs_{turn}_{i}",
+                    "summary": [{"type": "summary_text", "text": "private-summary"}],
+                    "encrypted_content": f"opaque-reasoning-{turn}-{i}",
+                }
+            )
+    body = _openai_review_response(
+        None, status="incomplete", reason="max_messages"
+    ).json()
+    body.update(
+        id=f"resp_limit_{turn}",
+        output=output,
+        usage={"input_tokens": 1000, "output_tokens": 2718, "total_tokens": 3718},
+    )
+    return httpx2.Response(200, json=body, headers={"x-request-id": f"req_{turn}"})
+
+
+@pytest.mark.parametrize("commentary", [True, False], ids=["mixed", "reasoning-only"])
+def test_openai_continues_native_output_and_accounts_for_both_calls(
+    openai_transport, review_request, commentary, tmp_path, monkeypatch
+):
+    provider, responses, requests = openai_transport
+    provider.access_programs = {"cyber": "daybreak_blue"}
+    monkeypatch.setattr(provider, "count_tokens", lambda text, **_: len(text))
+    request = replace(
+        review_request,
+        model="gpt-6.2-sol",
+        reasoning_effort="low",
+        max_tokens=65536,
+        max_input_tokens=4000,
+    )
+    first = _message_limit(commentary=commentary)
+    final = _openai_review_response({"reviews": []}).json()
+    final["usage"] = {"input_tokens": 3900, "output_tokens": 25, "total_tokens": 3925}
+    final["input_transformations"] = [
+        {
+            "type": "reasoning",
+            "id": "rs_1_0",
+            "action": "removed",
+            "reason": "turn_boundary",
+        }
+    ]
+    responses.extend([first, httpx2.Response(200, json=final)])
+    usage = UsageRuntime(tmp_path)
+    config = runlog.RunLogConfig(path=tmp_path / "trace.ndjson", blob_threshold=512)
+    with runlog.open_runlog(config) as session, usage.command("review") as command:
+        result = JsonPromptRunner(provider, usage, max_attempts=1).invoke(request)
+
+    assert result == []
+    original, continued = [json.loads(req.content) for req in requests]
+    assert original["store"] is False
+    assert original["include"] == ["reasoning.encrypted_content"]
+    assert "previous_response_id" not in original
+    assert original["model"] == request.model
+    assert original["reasoning"] == {"effort": "low"}
+    assert original["access_programs"] == {"cyber": "daybreak_blue"}
+    assert original["max_output_tokens"] == 65536
+    assert original["tool_choice"] == {
+        "type": "function",
+        "name": "ReviewResponseModel",
+    }
+    assert original["parallel_tool_calls"] is False
+    before, after = original.pop("input"), continued.pop("input")
+    assert continued == original
+    assert after[:-1] == before + first.json()["output"]
+    assert after[-1]["role"] == "developer"
+    assert "continue" in after[-1]["content"].lower()
+    totals = usage.snapshot_scope(command.scope_id)
+    assert totals["input_tokens"] == 4900
+    assert totals["output_tokens"] == 2743
+    assert totals["total_tokens"] == session.counters["total_tokens"] == 7643
+    assert session.counters["llm_calls"] == 2
+    events = [
+        record["attributes"]
+        for record in map(json.loads, session.ndjson_path.read_text().splitlines())
+        if record["name"] == "model.continuation"
+    ]
+    scheduled, recovered = events
+    assert scheduled["outcome"] == "scheduled"
+    assert scheduled["request_id"] == "req_1"
+    assert scheduled["response_id"] == "resp_limit_1"
+    assert scheduled["output_items"] == 101
+    assert scheduled["reasoning_items"] == (51 if commentary else 101)
+    assert scheduled["commentary_items"] == (50 if commentary else 0)
+    assert recovered["outcome"] == "recovered"
+    assert recovered["reasoning_removed"] == {"turn_boundary": 1}
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            data = path.read_bytes()
+            assert b"opaque-reasoning" not in data
+            assert b"private-summary" not in data
+    runlog.validate_runlog(session.ndjson_path)
+
+
+def test_openai_transport_resends_pending_continuation_without_duplicating_history(
+    openai_transport, review_request
+):
+    provider, responses, requests = openai_transport
+    provider.max_retries = 1
+    second = _message_limit(2)
+    responses.extend(
+        [
+            _message_limit(1, commentary=True),
+            httpx2.ReadTimeout("offline timeout"),
+            second,
+            _openai_review_response({"reviews": []}),
+        ]
+    )
+    runner = JsonPromptRunner(provider, max_attempts=1, retry_backoff_seconds=0)
+    assert runner.invoke(review_request) == []
+    _, pending, resent, final = [json.loads(req.content) for req in requests]
+    assert resent == pending
+    assert final["input"][:-1] == pending["input"] + second.json()["output"]
+
+
+def test_openai_billed_provider_failure_retries_only_the_pending_continuation(
+    openai_transport, review_request, tmp_path, caplog
+):
+    provider, responses, requests = openai_transport
+    error = {"code": "server_error", "message": "opaque-reasoning-1-0"}
+    failed = _openai_review_response(None, status="failed", error=error).json()
+    failed["usage"] = {"input_tokens": 3800, "output_tokens": 3, "total_tokens": 3803}
+    responses.extend(
+        [
+            _message_limit(),
+            httpx2.Response(200, json=failed),
+            _openai_review_response({"reviews": []}),
+        ]
+    )
+    usage = UsageRuntime(tmp_path)
+    runner = JsonPromptRunner(provider, usage, retry_backoff_seconds=0)
+    assert runner.invoke(review_request) == []
+    _, failed_request, retried_request = requests
+    assert json.loads(failed_request.content) == json.loads(retried_request.content)
+    assert usage.snapshot_total()["total_tokens"] == 3718 + 3803
+    assert "opaque-reasoning" not in caplog.text
+
+
+def test_openai_continuations_share_transport_budget_and_sanitize_echoed_input(
+    openai_transport, review_request, tmp_path, caplog
+):
+    provider, responses, requests = openai_transport
+    provider.max_retries = 1
+    unavailable = httpx2.Response(503, json={"error": {"message": "unavailable"}})
+    echo = httpx2.Response(503, json={"error": {"message": "opaque-reasoning-1-0"}})
+    responses.extend([unavailable, _message_limit(), echo])
+    config = runlog.RunLogConfig(path=tmp_path / "failure.ndjson", content="metadata")
+    with pytest.raises(APIStatusError) as raised, runlog.open_runlog(config) as session:
+        JsonPromptRunner(provider, retry_backoff_seconds=0).invoke(review_request)
+    assert raised.value.status_code == 503
+    assert len(requests) == 3
+    assert session.counters["total_tokens"] == 3718
+    assert "opaque-reasoning" not in str(raised.value) + caplog.text
+    records = session.ndjson_path.read_text()
+    assert "opaque-reasoning" not in records
+    assert any(
+        r["name"] == "model.continuation" and r["attributes"]["outcome"] == "failed"
+        for r in map(json.loads, records.splitlines())
+    )
+
+
+@pytest.mark.parametrize("malformed_between", [False, True])
+def test_openai_message_limit_is_terminal_across_output_attempts(
+    openai_transport, review_request, malformed_between
+):
+    provider, responses, requests = openai_transport
+    responses.append(_message_limit(1))
+    if malformed_between:
+        responses.append(_openai_review_response({}))
+    responses.extend([_message_limit(2), _message_limit(3)])
+    token_limit = Mock()
+    request = replace(review_request, on_output_limit=token_limit, max_tokens=65536)
+    with pytest.raises(
+        ModelMessageLimitError, match="max_messages.*exhausted"
+    ) as error:
+        JsonPromptRunner(provider, max_attempts=4, retry_backoff_seconds=0).invoke(
+            request
+        )
+    assert "101" in str(error.value) and "2718 / 65536" in str(error.value)
+    assert "2/2" in str(error.value)
+    assert len(requests) == len(responses)
+    token_limit.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", ["incomplete", "wrong_function", "multiple"])
+def test_openai_continuation_cannot_turn_an_invalid_final_call_into_a_clean_review(
+    openai_transport, review_request, invalid
+):
+    provider, responses, requests = openai_transport
+    final = _openai_review_response({"reviews": []}).json()
+    call = final["output"][0]
+    if invalid == "incomplete":
+        call["status"] = "incomplete"
+    elif invalid == "wrong_function":
+        call["name"] = "TriageDecisionModel"
+    else:
+        final["output"].append({**call, "id": "fc_2", "call_id": "call_2"})
+    responses.extend([_message_limit(), httpx2.Response(200, json=final)])
+    with pytest.raises(ModelResponseIncompleteError, match="invalid structured"):
+        JsonPromptRunner(provider, max_attempts=1).invoke(review_request)
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize("reason", ["missing", "refusal", "partial", "empty"])
+def test_openai_cannot_replay_unsafe_output(openai_transport, review_request, reason):
+    provider, responses, requests = openai_transport
+    body = _message_limit(commentary=True).json()
+    if reason == "missing":
+        del body["output"][0]["encrypted_content"]
+    elif reason == "refusal":
+        body["output"][1]["content"] = [{"type": "refusal", "refusal": "blocked"}]
+    elif reason == "partial":
+        item = _openai_review_response({"reviews": []}).json()["output"][0]
+        item["status"] = "incomplete"
+        body["output"].append(item)
+    else:
+        body["output"] = []
+    responses.append(httpx2.Response(200, json=body))
+    parse = Mock()
+    with pytest.raises(ModelMessageLimitError, match="max_messages"):
+        JsonPromptRunner(provider, retry_backoff_seconds=0).invoke(
+            replace(review_request, parse=parse)
+        )
+    parse.assert_not_called()
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("stop", ["input", "cancel", "deadline", "retry_after"])
+def test_openai_continuation_obeys_limits(
+    openai_transport, review_request, monkeypatch, stop
+):
+    provider, responses, requests = openai_transport
+    monkeypatch.setattr(provider, "count_tokens", lambda text, **_: len(text))
+    responses.append(_message_limit())
+    request = replace(review_request, chat_model_kwargs={"request_timeout": 5.0})
+    error: type[Exception] = ModelMessageLimitError
+    if stop == "input":
+        request = replace(request, max_input_tokens=3718)
+        error = ModelInputLimitError
+    elif stop == "cancel":
+        error = CancelledError
+    elif stop == "deadline":
+        clock = Mock()
+        clock.monotonic.side_effect = [0.0, 6.0]
+        monkeypatch.setattr("metis.engine.response_recovery.time", clock)
+    else:
+        responses.append(
+            httpx2.Response(429, headers={"Retry-After": "30"}, json={"error": {}})
+        )
+    with (
+        _bind_cancellation(lambda: stop == "cancel" and bool(requests)),
+        pytest.raises(error),
+    ):
+        JsonPromptRunner(provider).invoke(request)
+    assert len(requests) == (2 if stop == "retry_after" else 1)
+
+
+@pytest.mark.parametrize("failure", [None, "conflict", "partial"])
+def test_openai_tool_continuations_preserve_results_and_final_mode(
+    openai_transport, review_request, failure
+):
+    provider, responses, requests = openai_transport
+    observer = Mock()
+    reads = []
+
+    def read_source(path: str) -> str:
+        reads.append(path)
+        return "7: source evidence"
+
+    call = _openai_review_response({"path": "unit.c"}).json()
+    call["output"][0]["name"] = "cat"
+    if failure == "partial":
+        call["output"][0]["status"] = "incomplete"
+    responses.append(httpx2.Response(200, json=call))
+    if failure == "conflict":
+        call["output"][0]["arguments"] = json.dumps({"path": "other.c"})
+    final = _openai_review_response(None).json()
+    final["output"] = [
+        {
+            "id": "msg_final",
+            "type": "message",
+            "status": "completed",
+            "role": "assistant",
+            "phase": "final_answer",
+            "content": [
+                {"type": "output_text", "text": '{"reviews": []}', "annotations": []}
+            ],
+        }
+    ]
+    responses.extend(
+        [
+            _message_limit(1),
+            httpx2.Response(200, json=call),
+            _message_limit(2),
+            httpx2.Response(200, json=final),
+        ]
+    )
+    request = replace(
+        review_request,
+        model_tools=(
+            StructuredTool.from_function(
+                read_source, name="cat", description="Read source"
+            ),
+        ),
+        max_tool_rounds=2,
+        on_tool_result=observer,
+    )
+    runner = JsonPromptRunner(provider, max_attempts=1, retry_backoff_seconds=0)
+    if failure:
+        expected = (
+            ModelToolResultError
+            if failure == "conflict"
+            else ModelResponseIncompleteError
+        )
+        with pytest.raises(expected):
+            runner.invoke_reusing_tool_reply(request)
+        assert reads == (["unit.c"] if failure == "conflict" else [])
+        assert len(requests) == (3 if failure == "conflict" else 1)
+        return
+    assert runner.invoke_reusing_tool_reply(request) == []
+    assert reads == ["unit.c"]
+    observer.assert_called_once_with("cat", {"path": "unit.c"}, "7: source evidence")
+    original, second, resumed, last, completed = [
+        json.loads(r.content) for r in requests
+    ]
+    assert original["tools"] == second["tools"] == resumed["tools"] == last["tools"]
+    assert (
+        second["input"][-1]
+        == last["input"][-1]
+        == {
+            "type": "function_call_output",
+            "call_id": "call_test",
+            "output": "7: source evidence",
+        }
+    )
+    assert last["input"][:-1] == resumed["input"] + call["output"]
+    assert completed["input"][:-1] == last["input"] + responses[3].json()["output"]
+    assert last["tool_choice"] == completed["tool_choice"] == "none"
 
 
 @pytest.mark.parametrize("status", ["incomplete", "cancelled", "in_progress", "queued"])
@@ -1258,7 +1621,7 @@ def test_openai_invalid_tool_call_cannot_hide_behind_clean_text(openai_transport
             ],
         }
     )
-    responses.append(httpx.Response(200, json=body))
+    responses.append(httpx2.Response(200, json=body))
     observed = []
 
     def read_source(path: str) -> str:
@@ -1299,11 +1662,11 @@ def test_openai_final_failure_reuses_evidence_without_repeating_tools(
     call["output"][0]["name"] = "cat"
     if failure == "history_overflow":
         call["output"][0]["id"] = "fc_" + "x" * 4000
-    responses.append(httpx.Response(200, json=call))
+    responses.append(httpx2.Response(200, json=call))
     if failure == "timeout":
-        responses.append(httpx.ReadTimeout("final timed out"))
+        responses.append(httpx2.ReadTimeout("final timed out"))
     elif failure == "extra_tool":
-        responses.append(httpx.Response(200, json=call))
+        responses.append(httpx2.Response(200, json=call))
     responses.append(_openai_review_response({"reviews": []}))
     request = replace(
         review_request,
@@ -1351,7 +1714,7 @@ def test_openai_transport_retries_have_one_budget_and_respect_server_delay(
 ):
     provider, responses, requests = openai_transport
     responses.append(
-        httpx.Response(
+        httpx2.Response(
             status,
             headers=headers,
             json={"error": {"message": "slow down", "code": "rate_limit_exceeded"}},
@@ -1395,7 +1758,7 @@ def test_openai_permanent_or_server_prohibited_retries_fail_immediately(
 ):
     provider, responses, requests = openai_transport
     responses.append(
-        httpx.Response(
+        httpx2.Response(
             status, headers=headers, json={"error": {"message": "failed", "code": code}}
         )
     )
@@ -1416,7 +1779,7 @@ def test_openai_timeout_exhaustion_preserves_operational_error(
 ):
     provider, responses, requests = openai_transport
     provider.max_retries = retries
-    responses.append(httpx.ReadTimeout("offline timeout"))
+    responses.append(httpx2.ReadTimeout("offline timeout"))
 
     with pytest.raises(APITimeoutError):
         JsonPromptRunner(provider, retry_backoff_seconds=0).invoke(
@@ -1429,7 +1792,7 @@ def test_openai_timeout_exhaustion_preserves_operational_error(
 def test_openai_server_retry_wait_is_cancellable(openai_transport, monkeypatch):
     provider, responses, requests = openai_transport
     responses.append(
-        httpx.Response(
+        httpx2.Response(
             429,
             headers={"Retry-After": "30"},
             json={"error": {"message": "slow down"}},
@@ -1459,7 +1822,7 @@ def test_openai_success_preserves_clean_review(
     provider, responses, requests = openai_transport
     for _ in range(failures):
         responses.append(
-            httpx.Response(
+            httpx2.Response(
                 status,
                 headers=headers,
                 json={"error": {"message": "slow down"}},
@@ -1483,7 +1846,7 @@ def test_openai_transport_budget_does_not_reset_after_malformed_output(
     openai_transport, review_request
 ):
     provider, responses, requests = openai_transport
-    unavailable = httpx.Response(503, json={"error": {"message": "unavailable"}})
+    unavailable = httpx2.Response(503, json={"error": {"message": "unavailable"}})
     responses.extend(
         [unavailable, _openai_review_response({}), unavailable, unavailable]
     )

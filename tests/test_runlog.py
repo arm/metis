@@ -244,6 +244,7 @@ def test_large_text_and_structured_payloads_use_atomic_blobs(tmp_path):
                     "access_token": "top-secret",
                     "client_secret": "client-secret",
                     "private_key": "private-key",
+                    "encrypted_content": "opaque-reasoning" * 64,
                     "headers": {"cookie": "session=secret"},
                 },
             },
@@ -267,6 +268,10 @@ def test_large_text_and_structured_payloads_use_atomic_blobs(tmp_path):
     assert config_value["access_token"]["$redacted"] is True
     assert config_value["client_secret"]["$redacted"] is True
     assert config_value["private_key"]["$redacted"] is True
+    assert config_value["encrypted_content"]["$redacted"] is True
+    assert all(
+        b"opaque-reasoning" not in p.read_bytes() for p in session.blobs_dir.iterdir()
+    )
     headers_value = config_value["headers"]
     if "$ref" in headers_value:
         headers_value = json.loads(

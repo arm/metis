@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import CancelledError
 from email.utils import parsedate_to_datetime
+from functools import partial
 from typing import Any
 
 from langchain_core.messages import HumanMessage
@@ -22,6 +23,7 @@ from metis.chat_model_options import merge_chat_model_kwargs
 from metis.engine.concurrency import _cancellation_checkpoint
 from metis.engine.concurrency import _current_cancellation
 from metis.engine.model_tool_runner import ModelInputLimitError
+from metis.engine.model_tool_runner import ModelMessageLimitError
 from metis.engine.model_tool_runner import ModelOutputLimitError
 from metis.engine.model_tool_runner import ModelResponseIncompleteError
 from metis.engine.model_tool_runner import ModelToolConfigurationError
@@ -33,7 +35,10 @@ from metis.engine.model_tool_runner import require_completed_model_response
 from metis.engine.model_tool_runner import require_max_tool_rounds
 from metis.engine.model_tool_runner import require_model_input_budget
 from metis.engine.prompt_request import JsonPromptRequest
+from metis.engine.response_recovery import ResponseRecovery
 from metis.json_io import parse_json_object
+from metis.providers.openai import OpenAIProvider
+from metis.providers.openai_responses import ResponsesChat
 from metis.runlog.langchain import ensure_runlog_callback
 from metis.utils import parse_json_output
 
@@ -140,7 +145,17 @@ class JsonPromptRunner:
                 "max_tool_rounds": request.max_tool_rounds,
             },
         ) as prompt_span:
-            parsed = self._invoke_attempts(request, tool_response_model)
+            recovery = (
+                ResponseRecovery(request)
+                if isinstance(self._llm_provider, OpenAIProvider)
+                else None
+            )
+            parsed = None
+            try:
+                parsed = self._invoke_attempts(request, tool_response_model, recovery)
+            finally:
+                if recovery is not None:
+                    recovery.finish(parsed is not None)
             prompt_span.end(
                 status="ok" if parsed is not None else "inconclusive",
                 attributes={"parsed": parsed},
@@ -155,7 +170,10 @@ class JsonPromptRunner:
         )
 
     def _invoke_attempts(
-        self, request: JsonPromptRequest, tool_response_model: type[BaseModel] | None
+        self,
+        request: JsonPromptRequest,
+        tool_response_model: type[BaseModel] | None,
+        recovery: ResponseRecovery | None,
     ):
         last_failure = "unknown failure"
         confirmed_output_limit = False
@@ -176,6 +194,73 @@ class JsonPromptRunner:
         )
         transport_retries = 0
         output_attempts = 0
+
+        def retry(
+            error: Exception | None, failure: str, deadline: float | None = None
+        ) -> None:
+            nonlocal transport_retries
+            _cancellation_checkpoint()
+            if error is not None:
+                if _certificate_verification_failed(error):
+                    raise ModelProviderConfigurationError(
+                        "TLS certificate verification failed while contacting "
+                        "the model provider. Install the required CA certificate "
+                        "in the Python environment before retrying."
+                    ) from error
+                if transport_retries >= max_transport_retries:
+                    raise error
+                backoff_seconds = _provider_retry_delay(
+                    error,
+                    self._backoff(transport_retries, random.uniform(0.75, 1.0)),
+                )
+                if (
+                    deadline is not None
+                    and time.monotonic() + backoff_seconds >= deadline
+                ):
+                    raise ModelMessageLimitError(
+                        f"{request.label} ({request.model}): max_messages continuation "
+                        "retry would exceed the request deadline"
+                    ) from None
+                transport_retries += 1
+                retry_kind = "transport retry"
+                retry_count = transport_retries
+                retry_limit = max_transport_retries
+            else:
+                backoff_seconds = self._backoff(output_attempts - 1)
+                retry_kind = "attempt"
+                retry_count = output_attempts
+                retry_limit = self._max_attempts
+            runlog.event(
+                "retry",
+                {
+                    "operation": "llm",
+                    "label": request.label,
+                    "attempt": output_attempts + transport_retries + 1,
+                    "max_attempts": self._max_attempts + max_transport_retries,
+                    "max_output_attempts": self._max_attempts,
+                    "transport_retries": transport_retries,
+                    "backoff_ms": backoff_seconds * 1000.0,
+                    "reason": failure,
+                },
+            )
+            request.logger.warning(
+                "%s failed for %d candidates; retrying (%s %d/%d): %s",
+                request.label,
+                request.batch_size,
+                retry_kind,
+                retry_count,
+                retry_limit,
+                failure,
+            )
+            if backoff_seconds > 0:
+                if _current_cancellation.get() is None:
+                    time.sleep(backoff_seconds)
+                else:
+                    wake = time.monotonic() + backoff_seconds
+                    while (remaining := wake - time.monotonic()) > 0:
+                        _cancellation_checkpoint()
+                        time.sleep(min(remaining, 0.1))
+
         token_counter = (
             (lambda text: self._llm_provider.count_tokens(text, model=request.model))
             if request.max_input_tokens is not None
@@ -229,6 +314,15 @@ class JsonPromptRunner:
                         params["temperature"] = request.temperature
                     _cancellation_checkpoint()
                     chat = self._llm_provider.get_chat_model(**params)
+                    if recovery is not None:
+                        chat = ResponsesChat(
+                            chat,
+                            partial(
+                                recovery.invoke,
+                                retry=retry,
+                                token_counter=token_counter,
+                            ),
+                        )
                     _cancellation_checkpoint()
                     active_tools = (
                         request.model_tools
@@ -278,11 +372,13 @@ class JsonPromptRunner:
                             tool_evidence,
                             tools_available=not tools_complete,
                         )
-                        require_model_input_budget(
+                        input_tokens = require_model_input_budget(
                             prompt.invoke(request.variables).to_messages(),
                             token_counter,
                             request.max_input_tokens,
                         )
+                        if isinstance(chat, ResponsesChat):
+                            chat.input_tokens = input_tokens
                     if parsed is None and request.response_model is not None:
                         try:
                             structured_model = chat.with_structured_output(
@@ -351,7 +447,7 @@ class JsonPromptRunner:
                         )
                         _cancellation_checkpoint()
                         return parsed
-                except CancelledError:
+                except (CancelledError, ModelMessageLimitError):
                     raise
                 except ModelOutputLimitError as exc:
                     _cancellation_checkpoint()
@@ -375,12 +471,6 @@ class JsonPromptRunner:
                         ),
                     ):
                         raise
-                    if _certificate_verification_failed(exc):
-                        raise ModelProviderConfigurationError(
-                            "TLS certificate verification failed while contacting "
-                            "the model provider. Install the required CA certificate "
-                            "in the Python environment before retrying."
-                        ) from exc
                     attempt_error = exc
                     attempt_failure = str(exc)
                 _cancellation_checkpoint()
@@ -393,55 +483,11 @@ class JsonPromptRunner:
                     },
                     exc=attempt_error,
                 )
-            if attempt_error is not None:
-                if transport_retries >= max_transport_retries:
-                    raise attempt_error
-                backoff_seconds = _provider_retry_delay(
-                    attempt_error,
-                    self._backoff(transport_retries, random.uniform(0.75, 1.0)),
-                )
-                transport_retries += 1
-                retry_kind = "transport retry"
-                retry_count = transport_retries
-                retry_limit = max_transport_retries
-            else:
+            if attempt_error is None:
                 output_attempts += 1
                 if output_attempts >= self._max_attempts:
                     break
-                backoff_seconds = self._backoff(output_attempts - 1)
-                retry_kind = "attempt"
-                retry_count = output_attempts
-                retry_limit = self._max_attempts
-            runlog.event(
-                "retry",
-                {
-                    "operation": "llm",
-                    "label": request.label,
-                    "attempt": attempt + 2,
-                    "max_attempts": self._max_attempts + max_transport_retries,
-                    "max_output_attempts": self._max_attempts,
-                    "transport_retries": transport_retries,
-                    "backoff_ms": backoff_seconds * 1000.0,
-                    "reason": last_failure,
-                },
-            )
-            request.logger.warning(
-                "%s failed for %d candidates; retrying (%s %d/%d): %s",
-                request.label,
-                request.batch_size,
-                retry_kind,
-                retry_count,
-                retry_limit,
-                last_failure,
-            )
-            if backoff_seconds > 0:
-                if _current_cancellation.get() is None:
-                    time.sleep(backoff_seconds)
-                else:
-                    deadline = time.monotonic() + backoff_seconds
-                    while (remaining := deadline - time.monotonic()) > 0:
-                        _cancellation_checkpoint()
-                        time.sleep(min(remaining, 0.1))
+            retry(attempt_error, last_failure)
         _cancellation_checkpoint()
         if confirmed_output_limit:
             if request.on_output_limit is not None:
